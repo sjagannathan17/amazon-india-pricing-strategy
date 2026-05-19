@@ -20,13 +20,13 @@
 
 ## TL;DR
 
-Amazon India and Flipkart together control the bulk of Indian e-commerce, and discounting is one of the largest controllable cost levers for both. Using the public Amazon India SKU dataset and a Flipkart benchmark, this project builds three product-relevant artifacts:
+**Headline finding:** a competitive discount advantage over Flipkart lifts engagement in **fashion and accessories** — but is associated with *lower* engagement in **electronics, appliances, beauty, toys, and grocery**. Likely because strong products in those categories compete on Prime, brand trust, and fulfillment, not price. **A directly actionable signal for promotional-budget reallocation.**
 
-- **A category-segmentation framework** that groups sub-categories into three discount-strategy clusters using K-means on price, rating, and discount features.
-- **A hit-prediction scoring model** (logistic regression) that flags products with high "hit" potential — top decile by review volume — using only features visible at listing time (price, category, title text).
-- **A strategic pricing 2x2 quadrant** that maps each main category to one of four actions (protect, reallocate, investigate, or invest in non-price levers) based on the *discount gap* vs. Flipkart and its association with engagement.
+Using the public Amazon India SKU dataset (~550K listings) and a Flipkart benchmark, this project builds three product-relevant artifacts:
 
-The headline finding: a **competitive discount advantage over Flipkart lifts engagement in fashion and accessories but is associated with *lower* engagement in electronics, appliances, beauty, toys, and grocery** — likely because strong products in those categories compete on Prime, brand trust, and fulfillment, not price. That's an actionable signal for promotional budget reallocation.
+- **Category segmentation** — K-means on price, rating, and discount features groups sub-categories into three discount-strategy clusters.
+- **Hit-prediction scoring model** — logistic regression flags products with high "hit" potential (top decile by review volume) using only listing-time features (price, category, title text).
+- **Strategic pricing 2x2 quadrant** — maps each main category to one of four actions (protect, reallocate, investigate, or invest in non-price levers) based on its *discount gap* vs. Flipkart and the associated engagement effect.
 
 ---
 

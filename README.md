@@ -11,7 +11,7 @@
 *The headline output: a 2x2 strategic-pricing quadrant. X-axis is Amazon's average discount advantage over Flipkart per category; Y-axis is the modeled engagement lift from that competitive pricing. Each circle is one main category, sized by SKU count. The four cells map to four distinct PM playbooks — Winning on Price, Wasted Spend, Untapped Opportunity, and Non-Price Play.*
 
 **Author:** Srinidhi Jagannathan — aspiring Product Manager
-*LinkedIn / Portfolio links: TBD*
+[LinkedIn](https://www.linkedin.com/in/srinidhi-jagannathan-876998385/) · [GitHub](https://github.com/sjagannathan17)
 
 **Course:** MKTG 2505 — Data Marketing with R
 **Team:** Group 5 (see [Acknowledgments](#acknowledgments))

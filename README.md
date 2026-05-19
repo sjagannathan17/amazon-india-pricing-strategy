@@ -2,7 +2,13 @@
 
 **A competitive pricing and promotional-budget framework for Amazon India**, built on ~550K product listings and benchmarked against Flipkart.
 
+[Read the full report](https://sjagannathan17.github.io/amazon-india-pricing-strategy/reports/final-report.html) · [Slide deck (PDF)](presentation/presentation.pdf)
+
 > Amazon India runs an average discount of ~51% across its catalog, but hit rates vary by **5x** across categories (from <5% in Men's Clothing to ~23% in TV/Audio/Cameras). Discount depth alone is clearly not the whole story. This project unpacks where promotional spend actually moves the needle and where it's likely being wasted.
+
+![Strategic Pricing Quadrant: Amazon vs. Flipkart](docs/images/strategic-pricing-quadrant.png)
+
+*The headline output: a 2x2 strategic-pricing quadrant. X-axis is Amazon's average discount advantage over Flipkart per category; Y-axis is the modeled engagement lift from that competitive pricing. Each circle is one main category, sized by SKU count. The four cells map to four distinct PM playbooks — Winning on Price, Wasted Spend, Untapped Opportunity, and Non-Price Play.*
 
 **Author:** Srinidhi Jagannathan — aspiring Product Manager
 *LinkedIn / Portfolio links: TBD*
@@ -99,12 +105,11 @@ Tech stack: R, `tidyverse`, `caret`, `MatchIt`, `MASS::glm.nb`, `tidytext`, `kab
 
 ## How to view the results
 
-- **Knitted HTML report (the main deliverable):** [`reports/final-report.html`](reports/final-report.html) — open it in your browser. It's the full ~80-page narrative with code, charts, and commentary.
+- **Live report (recommended):** [https://sjagannathan17.github.io/amazon-india-pricing-strategy/reports/final-report.html](https://sjagannathan17.github.io/amazon-india-pricing-strategy/reports/final-report.html) — full narrative with all code, charts, and commentary, served via GitHub Pages.
 - **Slide deck:** [`presentation/presentation.pdf`](presentation/presentation.pdf)
 - **Phase-1 EDA writeup:** [`reports/eda-phase1.pdf`](reports/eda-phase1.pdf)
 - **Source Rmds:** [`analysis/02-final-analysis.Rmd`](analysis/02-final-analysis.Rmd) (final) and [`analysis/01-eda.Rmd`](analysis/01-eda.Rmd) (phase 1)
-
-> *Tip:* If you'd like the rendered HTML at a public URL, enable GitHub Pages on this repo (`Settings → Pages → Source: main branch / root`) and the report will be served at `https://<user>.github.io/<repo>/reports/final-report.html`.
+- **Local copy of the HTML:** [`reports/final-report.html`](reports/final-report.html) — open in any browser if cloning the repo offline.
 
 ---
 
@@ -129,6 +134,8 @@ Tech stack: R, `tidyverse`, `caret`, `MatchIt`, `MASS::glm.nb`, `tidytext`, `kab
 │   └── samples/               # 10K Amazon + 5K Flipkart sampled rows
 ├── scripts/
 │   └── build-samples.R        # how the samples were generated
+├── docs/
+│   └── images/                # chart assets used in this README
 └── archive/                   # intermediate drafts (v2–v5, question-specific Rmds)
 ```
 

@@ -1,0 +1,1139 @@
+---
+title: "Amazon Product Data Exploratory Data Analysis"
+author: "Group 5: Jennifer Sun, Srinidhi Jagannathan, Yaqing He (Rachel), Yi Zhang "
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    latex_engine: xelatex        
+    toc: true
+    toc_depth: '3'
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    theme: flatly
+    highlight: tango
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 10,
+  fig.height = 6,
+  cache = TRUE  # Cache results to speed up re-knitting
+)
+```
+
+# 1. Introduction
+
+## 1.1 Company Overview
+
+Amazon is the world's largest e-commerce platform and a dominant force in global retail. Founded by Jeff Bezos in 1994 as an online bookstore, it has evolved into a comprehensive marketplace offering virtually every product category imaginable. Amazon operates on a hybrid model: it sells products directly (first-party) while also serving as a platform for third-party sellers who account for the majority of total sales.
+
+Based on desk research and Amazon's financials, Amazon's core business objectives center on customer acquisition and retention through three pillars: low prices, vast selection, and convenience. The company leverages its Prime membership program, fulfillment network (FBA), and sophisticated recommendation algorithms to maintain competitive advantage.
+
+## 1.2 Data Overview
+
+The dataset contains approximately 1 million Amazon product records with the following attributes:
+
+| Field | Description |
+|-------|-------------|
+| name | Product title |
+| main_category | Primary product category |
+| sub_category | Secondary product classification |
+| image | Product image URL |
+| link | Product page URL |
+| ratings | Average customer rating |
+| no_of_ratings | Total number of customer reviews |
+| discount_price | Current selling price |
+| actual_price | Original listed price |
+
+## 1.3 Marketing Questions
+
+This analysis aims to address three key marketing questions:
+
+1. **Segmentation/Targeting**: Which product categories exhibit higher price sensitivity, and how should discount strategies be differentiated across categories?
+**Business Implications**: Not all categories respond equally to discounts. Electronics buyers may be highly price-sensitive and respond strongly to 10% off, while luxury goods buyers may be less influenced by discounts. Understanding these differences allows Amazon to allocate promotional budgets efficiently (invest heavily in discount-responsive categories) and avoid margin erosion from unnecessary deep discounts in price-insensitive categories. 
+
+2. **Prediction - Classification**: What product and pricing characteristics predict whether a product will achieve high customer engagement (measured by number of ratings)?
+**Business Implications**: Search Ranking Algorithm - Products with high engagement tend to rank higher in search results. Identifying early predictors of "hit" products allows Amazon to surface promising new products before they accumulate organic reviews.
+
+3. **Marketing Mix / Pricing Optimization**: What is the optimal discount depth that maximizes customer response without eroding profit margins, and how does this vary by category?
+**Business Implications**: Knowing the optimal discount depth by category allows Amazon to design more effective Prime Day, Black Friday, and seasonal promotions that maximize sales lift without giving away unnecessary margin.
+
+
+## 1.4 Potential Supplementary Data Sources
+
+Since prices in the dataset are in Indian currency so we decide to work with India-relevant data sources. For the below EDA, we mainly explore the Flipkart e-commerce dataset. 
+
+| Source | Link |
+|--------|------|
+| Flipkart E-commerce Dataset | https://www.kaggle.com/datasets/PromptCloudHQ/flipkart-products |
+| Google Trends (India) | https://trends.google.com/trends/ |
+| Redseer Strategy Consultants | https://redseer.com/newsletters/ |
+| IBEF E-commerce Report | https://www.ibef.org/industry/ecommerce |
+| India Consumer Price Index | https://data.gov.in/dataset-group-name/Consumer%20Price%20Index |
+
+```{r load}
+library(tidyverse)  
+library(scales)     
+library(knitr)       
+library(kableExtra)  
+library(cluster)
+library(factoextra)
+```
+
+```{r load-datae}
+
+ext <- read.csv("flipkart_com-ecommerce_sample.csv", stringsAsFactors = FALSE)
+
+ext <- ext %>%
+  mutate(
+    MRP_num = as.numeric(gsub("[^0-9.]", "", retail_price)),
+    SellPrice_num = as.numeric(gsub("[^0-9.]", "", discounted_price)),
+    Category = gsub('^\\["', '', product_category_tree),
+    Category = gsub('"\\]$', '', Category),
+    Category = sapply(strsplit(Category, " >> "), function(x) trimws(x[1]))
+  ) %>%
+  filter(MRP_num > 0, SellPrice_num > 0, SellPrice_num <= MRP_num) %>%
+  mutate(
+    discount_rate = 1 - SellPrice_num / MRP_num,
+    price_band = cut(MRP_num, 
+                     breaks = c(0, 500, 2000, 10000, Inf),
+                     labels = c("Low", "Medium", "High", "Premium"), 
+                     include.lowest = TRUE)
+  )
+
+table(ext$Category) %>% sort(decreasing = TRUE) %>% head(10)
+
+str(ext)
+summary(ext)
+
+```
+
+
+
+```{r discount}
+# Discount distribution
+ggplot(ext %>% filter(!is.na(discount_rate)), aes(x = discount_rate)) +
+  geom_histogram(binwidth = 0.05, fill = "steelblue", color = "white") +
+  scale_x_continuous(labels = scales::percent) +
+  labs(title = "Distribution of discount rate", x = "Discount", y = "Count") +
+  theme_minimal()
+
+```
+
+We use discount from (1 − Sell price / MRP) when sell price is less than MRP; when they’re equal or missing we use the stated **Discount** column from the CSV if present.We can use this distribution as a benchmark for typical Flipkart discount depth; compare with Amazon discount rates by category.
+
+```{r price-cat}
+# MRP by category (top 10)
+top_cats <- ext %>% count(Category, sort = TRUE) %>% head(10) %>% pull(Category)
+
+ggplot(ext %>% filter(Category %in% top_cats),
+       aes(x = reorder(Category, MRP_num, FUN = median), y = MRP_num)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.7, outlier.alpha = 0.3) +
+  coord_flip() +
+  scale_y_continuous(labels = scales::comma, limits = c(0, quantile(ext$MRP_num, 0.95))) +
+  labs(title = "MRP by category", x = NULL, y = "MRP (Rs.)") +
+  theme_minimal()
+
+```
+
+
+---
+
+# 2. Data Loading and Cleaning
+
+**Analysis below are either at the end of the section or at the end of each visaulization**.
+
+## 2.1 Load Required Packages
+
+```{r load-packages}
+library(tidyverse)  
+library(scales)     
+library(corrplot)    
+library(gridExtra)   
+library(knitr)       
+library(kableExtra)   
+```
+
+## 2.2 Load Dataset
+
+```{r load-data}
+df <- read.csv("Amazon-Products.csv")
+
+# Preview first few rows (clean special characters for display)
+head_display <- head(df) %>%
+  mutate(across(where(is.character), ~gsub("[^[:alnum:][:space:].,/-]", "", .)))
+
+head_display %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+## 2.3 Data Structure
+
+```{r data-structure}
+# Check data types and structure
+str(df)
+```
+
+## 2.3.5 Duplicate Check
+``````{r duplicate-check}
+# Check for duplicate product URLs
+duplicate_urls <- df %>%
+  group_by(link) %>%
+  filter(n() > 1) %>%
+  ungroup()
+
+cat("Total duplicate URLs found:", nrow(duplicate_urls), "\n")
+cat("Unique products with duplicates:", n_distinct(duplicate_urls$link), "\n\n")
+
+``````
+
+---
+
+## 2.4 Missing Value Analysis
+`````{r missing-values}
+# Remove the unnecessary index column
+if ("X" %in% colnames(df)) {
+  df <- df %>% select(-X)
+}
+if ("Unnamed..0" %in% colnames(df)) {
+  df <- df %>% select(-Unnamed..0)
+}
+
+# Define INR to USD exchange rate
+# Source: Reserve Bank of India 
+INR_TO_USD <- 0.012  # 1 INR = 0.012 USD (approximate rate: 1 USD = 83.33 INR)
+
+# Convert numeric columns and apply currency conversion
+df <- df %>%
+  mutate(
+    ratings = as.numeric(ratings),
+    no_of_ratings = as.numeric(gsub(",", "", no_of_ratings)),
+    
+    # Convert prices from INR to USD
+    discount_price = as.numeric(gsub("[^0-9.]", "", discount_price)) * INR_TO_USD,
+    actual_price = as.numeric(gsub("[^0-9.]", "", actual_price)) * INR_TO_USD
+  )
+
+summary(df$actual_price)
+
+# Convert empty strings to NA for character columns
+df <- df %>%
+  mutate(across(where(is.character), ~na_if(trimws(.), "")))
+
+# Calculate missing values for each column
+missing_summary <- df %>%
+  summarise(across(everything(), ~sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "Column", values_to = "Missing_Count") %>%
+  mutate(Missing_Rate = round(Missing_Count / nrow(df) * 100, 2)) %>%
+  arrange(desc(Missing_Rate))
+
+# Display missing value summary table
+missing_summary %>%
+  kable(col.names = c("Column", "Missing Count", "Missing Rate (%)")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+`````
+
+
+## 2.5 Missing Value Treatment
+```{r missing-value-treatment}
+
+# Remove rows where key analysis variables are missing
+# Rationale: ratings and no_of_ratings are essential for all three marketing questions
+df <- df %>%
+  filter(!is.na(ratings) & !is.na(no_of_ratings))
+
+# For price columns, we keep rows for now but will handle NA in specific analyses
+
+```
+
+## 2.6 Outlier Detection and Treatment
+````{r outlier-treatment}
+
+# Calculate 99th percentile thresholds for prices (instead of fixed cap)
+actual_price_99 <- quantile(df$actual_price, 0.99, na.rm = TRUE)
+discount_price_99 <- quantile(df$discount_price, 0.99, na.rm = TRUE)
+
+df <- df %>%
+  mutate(
+    # Cap ratings to valid range (0-5)
+    ratings = ifelse(ratings < 0 | ratings > 5, NA, ratings),
+    
+    # Set zero or negative prices to NA
+    actual_price = ifelse(actual_price <= 0, NA, actual_price),
+    discount_price = ifelse(discount_price <= 0, NA, discount_price),
+    
+    # Cap extreme prices using 99th percentile
+    actual_price = ifelse(actual_price > actual_price_99, NA, actual_price),
+    discount_price = ifelse(discount_price > discount_price_99, NA, discount_price)
+  ) %>%
+  # Remove rows with NA in critical columns
+  filter(!is.na(ratings), !is.na(actual_price), !is.na(discount_price)) %>%
+  # Ensure discount_price <= actual_price
+  filter(discount_price <= actual_price)
+
+summary(df %>% select(actual_price, discount_price))
+
+# Generate summary table AFTER cleaning
+summary_after <- data.frame(
+  Variable = c("Ratings", "No. of Ratings", "Discount Price (USD)", "Actual Price (USD)", "Discount Rate"),
+  Count = c(
+    sum(!is.na(df$ratings)),
+    sum(!is.na(df$no_of_ratings)),
+    sum(!is.na(df$discount_price)),
+    sum(!is.na(df$actual_price)),
+    nrow(df)
+  ),
+  Mean = c(
+    mean(df$ratings, na.rm = TRUE),
+    mean(df$no_of_ratings, na.rm = TRUE),
+    mean(df$discount_price, na.rm = TRUE),
+    mean(df$actual_price, na.rm = TRUE),
+    mean((df$actual_price - df$discount_price) / df$actual_price, na.rm = TRUE)
+  ),
+  Median = c(
+    median(df$ratings, na.rm = TRUE),
+    median(df$no_of_ratings, na.rm = TRUE),
+    median(df$discount_price, na.rm = TRUE),
+    median(df$actual_price, na.rm = TRUE),
+    median((df$actual_price - df$discount_price) / df$actual_price, na.rm = TRUE)
+  ),
+  SD = c(
+    sd(df$ratings, na.rm = TRUE),
+    sd(df$no_of_ratings, na.rm = TRUE),
+    sd(df$discount_price, na.rm = TRUE),
+    sd(df$actual_price, na.rm = TRUE),
+    sd((df$actual_price - df$discount_price) / df$actual_price, na.rm = TRUE)
+  ),
+  Min = c(
+    min(df$ratings, na.rm = TRUE),
+    min(df$no_of_ratings, na.rm = TRUE),
+    min(df$discount_price, na.rm = TRUE),
+    min(df$actual_price, na.rm = TRUE),
+    0
+  ),
+  Max = c(
+    max(df$ratings, na.rm = TRUE),
+    max(df$no_of_ratings, na.rm = TRUE),
+    max(df$discount_price, na.rm = TRUE),
+    max(df$actual_price, na.rm = TRUE),
+    1
+  )
+)
+
+kable(summary_after, 
+      caption = "Summary Statistics After Outlier Treatment (Prices in USD)",
+      digits = 2,
+      format.args = list(big.mark = ",")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE)
+````
+
+## 2.6.5 Category Sample Size Check
+```{r category-sample-check}
+# Check product count by main_category
+main_cat_counts <- df %>%
+  count(main_category, sort = TRUE)
+
+cat("Total main categories:", nrow(main_cat_counts), "\n")
+cat("Categories with < 100 products:", sum(main_cat_counts$n < 100), "\n")
+cat("Categories with < 50 products:", sum(main_cat_counts$n < 50), "\n\n")
+
+# Show categories with small sample sizes
+main_cat_counts %>%
+  filter(n < 100) %>%
+  kable(col.names = c("Main Category", "Product Count"),
+        caption = "Main Categories with < 100 Products") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+
+# Check product count by sub_category
+cat("\nProduct Count by Sub-Category:\n")
+sub_cat_counts <- df %>%
+  count(sub_category, sort = TRUE)
+
+cat("Total sub-categories:", nrow(sub_cat_counts), "\n")
+cat("Sub-categories with < 100 products:", sum(sub_cat_counts$n < 100), "\n")
+cat("Sub-categories with < 50 products:", sum(sub_cat_counts$n < 50), "\n\n")
+
+# Show sub-categories with small sample sizes
+sub_cat_counts %>%
+  filter(n < 50) %>%
+  head(20) %>%
+  kable(col.names = c("Sub Category", "Product Count"),
+        caption = "Sub-Categories with < 50 Products (Top 20)") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+
+```
+
+## 2.7 Feature Engineering
+
+```{r feature-engineering}
+# Create derived variables for analysis
+df <- df %>%
+  mutate(
+    # Calculate discount rate with safeguard against division issues
+        discount_rate = case_when(
+          is.na(actual_price) | is.na(discount_price) ~ NA_real_,
+          actual_price == 0 ~ NA_real_,
+          discount_price > actual_price ~ NA_real_,  # Invalid: discount price higher than actual
+          TRUE ~ 1 - discount_price / actual_price),
+            
+    # Create price tier categories based on discount price
+    price_tier = cut(discount_price, 
+                     breaks = c(0, 500, 2000, 10000, Inf),
+                     labels = c("Low", "Medium", "High", "Premium"),
+                     include.lowest = TRUE),
+    
+    # Create discount intensity categories
+    discount_tier = cut(discount_rate,
+                        breaks = c(-Inf, 0.1, 0.3, 0.5, Inf),
+                        labels = c("No/Light", "Moderate", "Heavy", "Extreme")),
+    
+    # Define "hit" products as top 10% by number of ratings
+    # This serves as a proxy for product popularity/sales
+    is_hit = ifelse(no_of_ratings >= quantile(no_of_ratings, 0.9, na.rm = TRUE), 1, 0)
+  )
+
+# Display summary of new variables
+summary(df$discount_rate)
+
+table(df$price_tier, useNA = "ifany")
+
+cat("\nHit Product Threshold (90th percentile of ratings):", 
+    quantile(df$no_of_ratings, 0.9, na.rm = TRUE), "\n")
+```
+
+In Section 2, we built a clean, analysis-ready dataset. After loading packages and importing the raw file, we inspected its structure to identify columns needing conversion. We ran a duplicate check on product URLs to quantify repeated listings, though we did not remove them at this stage.
+We dropped non-informative index columns (X, Unnamed..0) and converted key fields from text to numeric—stripping commas from no_of_ratings and removing currency symbols from prices. Since prices were in INR, we applied a fixed exchange rate to convert them to USD. Empty strings in character columns were converted to NA, and we produced a missing value summary table to guide cleaning decisions.
+For treatment, we removed rows missing ratings or no_of_ratings since these are central to our marketing questions. We set out-of-range ratings (outside 0–5) to NA, dropped non-positive prices, and capped extreme values at the 99th percentile for both actual_price and discount_price. We also filtered out rows where discount_price exceeded actual_price. After cleaning, we re-checked summaries to confirm distributions looked reasonable and ran sample size diagnostics on main and sub-categories to flag thin groups.
+Finally, we engineered several features: discount_rate (with safeguards for division issues and invalid price relationships), price_tier, discount_tier, and is_hit as a top-decile popularity flag based on number of ratings. These steps gave us a consistent dataset ready for descriptive analysis, category comparisons, and modeling.
+
+
+---
+
+# 3. Explotary Data Analysis
+
+## 3.1 Numeric Variables Distribution
+
+```{r univariate-numeric, fig.height=10}
+# Plot 1: Distribution of product ratings
+# Filter to valid rating range (0-5) and remove outliers
+p1 <- ggplot(df %>% filter(!is.na(ratings) & ratings >= 0 & ratings <= 5), 
+             aes(x = ratings)) +
+  geom_histogram(binwidth = 0.2, fill = "steelblue", color = "white") +
+  geom_vline(aes(xintercept = mean(ratings, na.rm = TRUE)), 
+             color = "red", linetype = "dashed", size = 1) +
+  scale_x_continuous(breaks = seq(0, 5, 0.5), limits = c(0, 5)) +
+  labs(title = "Distribution of Product Ratings", 
+       subtitle = "Red dashed line = mean rating | Filtered to valid range (0-5)",
+       x = "Rating", 
+       y = "Count") +
+  theme_minimal()
+
+# Plot 2: Distribution of number of ratings (log scale)
+# Filter to ratings >= 1 for log scale to work properly
+p2 <- ggplot(df %>% filter(!is.na(no_of_ratings) & no_of_ratings >= 1), 
+             aes(x = no_of_ratings)) +
+  geom_histogram(bins = 50, fill = "darkgreen", color = "white") +
+  scale_x_log10(labels = comma, breaks = c(1, 10, 100, 1000, 10000, 100000)) +
+  labs(title = "Distribution of Number of Ratings (Log Scale)", 
+       subtitle = "Most products have few ratings; few products dominate",
+       x = "Number of Ratings", 
+       y = "Count") +
+  theme_minimal()
+
+# Plot 3: Distribution of discount price (log scale)
+# Using log scale due to wide price range
+p3 <- ggplot(df %>% filter(discount_price > 0), aes(x = discount_price)) +
+  geom_histogram(bins = 50, fill = "coral", color = "white") +
+  scale_x_log10(labels = comma) +
+  labs(title = "Distribution of Discount Price (Log Scale)", 
+       subtitle = "Wide price range across products",
+       x = "Discount Price", 
+       y = "Count") +
+  theme_minimal()
+
+# Plot 4: Distribution of discount rate
+# Key variable for pricing strategy analysis
+p4 <- ggplot(df %>% filter(!is.na(discount_rate) & discount_rate >= 0 & discount_rate <= 1), 
+             aes(x = discount_rate)) +
+  geom_histogram(binwidth = 0.05, fill = "purple", color = "white") +
+  scale_x_continuous(labels = percent) +
+  geom_vline(aes(xintercept = mean(discount_rate, na.rm = TRUE)), 
+             color = "red", linetype = "dashed", size = 1) +
+  labs(title = "Distribution of Discount Rate", 
+       subtitle = "Red dashed line = mean discount rate",
+       x = "Discount Rate", 
+       y = "Count") +
+  theme_minimal()
+
+# Arrange all numeric variable plots in a 2x2 grid
+grid.arrange(p1, p2, p3, p4, ncol = 2)
+```
+
+In our Amazon dataset, 1) most product ratings are between about 3.0 and 4.5. The red dashed line shows the average rating, around 3.8 to 3.9, so many products are rated fairly well. 2) The number of ratings is very uneven. On the log scale, we see many products only have a small number of ratings, but a few popular products receive a huge number. 3) Discount price also covers a wide range. Most items are on the cheaper side, but there are still some high price products. 4) For discount rate, many products fall in the 40 percent to 70 percent range, and the average is close to 50 percent, which means discounts are common and often quite large in this dataset.
+
+## 3.2 Categorical Variables Distribution
+
+```{r univariate-categorical, fig.height=8}
+# Main category distribution (Top 15)
+# Shows product assortment across major categories
+category_counts <- df %>%
+  count(main_category, sort = TRUE) %>%
+  head(15)
+
+p5 <- ggplot(category_counts, aes(x = reorder(main_category, n), y = n)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  geom_text(aes(label = comma(n)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = comma, limits = c(0, max(category_counts$n) * 1.1)) +
+  labs(title = "Top 15 Main Categories by Product Count", 
+       x = "Category", 
+       y = "Number of Products") +
+  theme_minimal()
+
+# Sub-category distribution (Top 20)
+# More granular view of product classification
+subcategory_counts <- df %>%
+  count(sub_category, sort = TRUE) %>%
+  head(20)
+
+p6 <- ggplot(subcategory_counts, aes(x = reorder(sub_category, n), y = n)) +
+  geom_bar(stat = "identity", fill = "darkgreen") +
+  geom_text(aes(label = comma(n)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = comma, limits = c(0, max(subcategory_counts$n) * 1.1)) +
+  labs(title = "Top 20 Sub-Categories by Product Count", 
+       x = "Sub Category", 
+       y = "Number of Products") +
+  theme_minimal()
+
+grid.arrange(p5, p6, ncol = 1)
+```
+
+These two bar charts show how products are distributed across categories. For main categories, accessories and women’s clothing have the largest counts, both have around 60k. TV, audio and cameras is also large at about 45k, and men’s clothing is around 37k. After the top few categories, the counts drop quickly, so the dataset is not balanced across categories.
+For sub categories, many of the top groups are fashion related. Clothing is the biggest sub category at about 16.9k, and other high count groups include bags and luggage, men’s fashion, ethnic wear, and jewellery. This means fashion products may drive many overall patterns in our analysis. 
+
+---
+
+## 3.3 Discount Rate by Category
+
+```{r q1-discount-by-category}
+# Calculate average discount rate for each main category
+# Filter categories with at least 100 products for statistical reliability
+category_discount <- df %>%
+  filter(!is.na(discount_rate)) %>%
+  group_by(main_category) %>%
+  summarise(
+    avg_discount_rate = mean(discount_rate, na.rm = TRUE),
+    median_discount_rate = median(discount_rate, na.rm = TRUE),
+    sd_discount_rate = sd(discount_rate, na.rm = TRUE),
+    count = n()
+  ) %>%
+  filter(count >= 100) %>%
+  arrange(desc(avg_discount_rate))
+
+# Visualize discount rate differences across categories
+ggplot(category_discount, aes(x = reorder(main_category, avg_discount_rate), 
+                               y = avg_discount_rate)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  geom_errorbar(aes(ymin = avg_discount_rate - sd_discount_rate/sqrt(count),
+                    ymax = avg_discount_rate + sd_discount_rate/sqrt(count)),
+                width = 0.3, color = "darkblue") +
+  geom_text(aes(label = percent(avg_discount_rate, accuracy = 1)), 
+            hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = percent, 
+                     limits = c(0, max(category_discount$avg_discount_rate) * 1.2)) +
+  labs(title = "Average Discount Rate by Main Category",
+       subtitle = "Categories with 100+ products | Error bars = Standard Error",
+       x = "Category", 
+       y = "Average Discount Rate") +
+  theme_minimal()
+```
+
+This chart compares the average discount rate across main categories. Women’s clothing and accessories have the highest average discounts, close to 60 percent, which suggests promotions are used a lot in these categories. Many other categories, roughly from about 40 percent to just over 50 percent, can be grouped together, including stores, bags and luggage, TV, audio and cameras, and several others. On the low end, beauty and health is about 33 percent, and grocery and gourmet foods is the lowest at around 23 percent, which may reflect smaller margins for consumable goods. The error bars are generally small, so the category averages look fairly consistent within each category.
+
+## 3.4 Price Distribution by Category
+
+```{r q1-price-by-category, fig.height=8}
+# Compare price ranges across categories using boxplots
+# Outliers filtered for better visualization
+ggplot(df %>% filter(discount_price > 0 & discount_price < 50000), 
+       aes(x = reorder(main_category, discount_price, FUN = median), 
+           y = discount_price)) +
+  geom_boxplot(fill = "lightblue", outlier.alpha = 0.1) +
+  coord_flip() +
+  scale_y_log10(labels = comma) +
+  labs(title = "Price Distribution by Main Category",
+       subtitle = "Log scale | Outliers (>50,000) filtered for visualization",
+       x = "Category", 
+       y = "Discount Price (Log Scale)") +
+  theme_minimal()
+```
+
+This boxplot shows discount price by main category on a log scale, which helps us compare categories with different price levels. Prices are quite different across categories. TV, audio and cameras, appliances, men’s shoes, and music have higher typical prices and wider spreads, so both the median and the price range are larger. This makes sense because these categories often include electronics or durable products, and prices can vary a lot by brand, model, and features.
+On the other hand, grocery and gourmet foods, beauty and health, and pet supplies have lower typical prices and smaller ranges. Clothing and accessories sit more in the middle, but we still see many high price outliers. Also, the category home, kitchen, pets stands out with a higher median price. This could be because it contains more expensive home items, or because the category name mixes multiple product types, so it is worth checking what items are actually inside.
+
+## 3.5 Discount Rate vs Rating Relationship
+
+```{r q1-discount-vs-rating}
+# Examine if higher discounts correlate with different rating patterns
+discount_rating_analysis <- df %>%
+  filter(!is.na(discount_rate) & !is.na(ratings) & 
+         discount_rate >= 0 & discount_rate <= 1) %>%
+  mutate(discount_bin = cut(discount_rate, breaks = seq(0, 1, 0.1), include.lowest = TRUE)) %>%
+  group_by(discount_bin) %>%
+  summarise(
+    avg_rating = mean(ratings, na.rm = TRUE),
+    count = n()
+  ) %>%
+  filter(count >= 50)
+
+ggplot(discount_rating_analysis, aes(x = discount_bin, y = avg_rating)) +
+  geom_bar(stat = "identity", fill = "coral") +
+  geom_hline(yintercept = mean(df$ratings, na.rm = TRUE), 
+             linetype = "dashed", color = "red", size = 1) +
+  geom_text(aes(label = round(avg_rating, 2)), vjust = -0.5, size = 3) +
+  labs(title = "Average Rating by Discount Rate Bins",
+       subtitle = "Red dashed line = overall average rating",
+       x = "Discount Rate", 
+       y = "Average Rating") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+This chart shows average rating across discount rate bins. The red dashed line is the overall average rating. There is a small but consistent downward pattern. Products with low discounts, like 0 to 10 percent, have the highest average rating at about 3.98. As the discount rate increases, the average rating gradually drops. For example, the 40 to 50 percent bin is around 3.82, and very high discounts like 80 to 100 percent are around 3.72 to 3.73.
+The differences are not huge, but the trend is steady. One possible explanation is that sellers use bigger discounts to help products that are not performing well or that have weaker customer satisfaction. However, this is only a correlation, and the category mix across discount bins may also influence the result.
+
+---
+
+## 3.6 Rating vs Number of Ratings
+
+```{r q2-rating-vs-count}
+# Explore relationship between product quality (rating) and popularity (no_of_ratings)
+# Sample 10,000 points for visualization to avoid memory issues with large dataset
+set.seed(123)  # For reproducibility
+
+sample_df <- df %>% 
+  filter(no_of_ratings > 0 & !is.na(ratings)) %>%
+  sample_n(min(10000, n()))
+
+ggplot(sample_df, aes(x = ratings, y = no_of_ratings)) +
+  geom_point(alpha = 0.3, color = "steelblue") +
+  scale_y_log10(labels = comma) +
+  geom_smooth(method = "lm", color = "red", se = TRUE, size = 1.2) +
+  labs(title = "Relationship between Ratings and Number of Ratings",
+       subtitle = "Sampled 10,000 products for visualization | Red line = linear trend",
+       x = "Rating", 
+       y = "Number of Ratings (Log Scale)") +
+  theme_minimal()
+```
+
+This scatterplot reveals a weak but positive relationship between product ratings and review volume. 
+The majority of products cluster between 3.5-5.0 stars, concentrated around 4.0-4.5 stars. This suggests either genuine quality consistency across Amazon’s marketplace or potential selection bias (low-rated products may be delisted over time).
+At every rating level, review counts vary dramatically, indicating review volume is not primarily driven by product quality. Even products rated 4.5+ stars show enormous variation in engagement, indicating that other factors (category popularity, marketing, pricing, search ranking) may matter more. The red trendline shows a modest positive slope, suggesting higher-rated products accumulate slightly more reviews on average. However, the relationship is extremely weak.
+
+
+## 3.7 Hit Rate by Category
+
+```{r q2-hit-by-category}
+# Identify which categories produce the most "hit" products
+hit_by_category <- df %>%
+  filter(!is.na(is_hit)) %>%
+  group_by(main_category) %>%
+  summarise(
+    hit_rate = mean(is_hit, na.rm = TRUE),
+    count = n()
+  ) %>%
+  filter(count >= 100) %>%
+  arrange(desc(hit_rate))
+
+ggplot(hit_by_category, aes(x = reorder(main_category, hit_rate), y = hit_rate)) +
+  geom_bar(stat = "identity", fill = "purple") +
+  geom_text(aes(label = percent(hit_rate, accuracy = 0.1)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = percent, 
+                     limits = c(0, max(hit_by_category$hit_rate) * 1.15)) +
+  labs(title = "Hit Rate by Main Category",
+       subtitle = "Categories with 100+ products",
+       x = "Category", 
+       y = "Hit Rate") +
+  theme_minimal()
+```
+
+The chart reveals substantial category-level differences in producing hit products (top 10% by review volumes), with hit rates ranging from 2.4% to 23.5%.
+TV, Audio & Cameras and Toys & Baby Products lead at 23.5%, followed by Beauty & Health. These categories likely benefit from high purchase frequency, gift-giving occasions, and strong social sharing behaviors that drive review accumulation.
+Fashion categories (Men's Clothing, Men's/Women's Shoes) lag significantly. This may reflect higher product fragmentation, size/fit variability discouraging reviews, or lower emotional investment in commodity apparel.
+This dramatic variance validates that discount strategies must be category-specific. High-engagement categories may respond better to promotional investments, while low-engagement categories may require alternative marketing strategies (e.g. influencer marketing) beyond pricing alone.
+
+
+## 3.8 Hit Rate by Rating Level
+
+```{r q2-hit-by-rating}
+# Do higher-rated products have better chances of becoming hits?
+hit_by_rating <- df %>%
+  filter(!is.na(ratings) & !is.na(is_hit)) %>%
+  mutate(rating_bin = cut(ratings, 
+                          breaks = c(0, 3, 3.5, 4, 4.5, 5), 
+                          labels = c("0-3", "3-3.5", "3.5-4", "4-4.5", "4.5-5"),
+                          include.lowest = TRUE)) %>%
+  group_by(rating_bin) %>%
+  summarise(
+    hit_rate = mean(is_hit, na.rm = TRUE),
+    count = n()
+  )
+
+ggplot(hit_by_rating, aes(x = rating_bin, y = hit_rate)) +
+  geom_bar(stat = "identity", fill = "orange") +
+  geom_text(aes(label = paste0(percent(hit_rate, accuracy = 0.1), "\n(n=", comma(count), ")")), 
+            vjust = -0.2, size = 3.5) +
+  scale_y_continuous(labels = percent, limits = c(0, max(hit_by_rating$hit_rate) * 1.2)) +
+  labs(title = "Hit Rate by Rating Level",
+       subtitle = "Higher rated products are more likely to become hits",
+       x = "Rating Range", 
+       y = "Hit Rate") +
+  theme_minimal()
+```
+
+This chart reveals a clear inverted-U relationship between product ratings and hit rates. Products rated 4.0-4.5 stars achieve the highest hit rate at 20.5%. The 4.0-4.5 range balances credibility and volume. 4.5-5.0 products show surprisingly low hit rates, likely due to smaller sample sizes, for example, many 5-star products may have few reviews. Conversely, products below 3.5 stars may suffer low engagement due to quality concerns.
+
+---
+
+## 3.9 Discount Rate vs Customer Engagement
+
+```{r q3-discount-engagement}
+# Analyze relationship between discount depth and number of ratings
+# Looking for potential "sweet spot" in discount strategy
+discount_engagement <- df %>%
+  filter(!is.na(discount_rate) & no_of_ratings > 0 &
+         discount_rate >= 0 & discount_rate <= 1) %>%
+  mutate(discount_bin = cut(discount_rate, 
+                            breaks = seq(0, 1, 0.1), 
+                            include.lowest = TRUE)) %>%
+  group_by(discount_bin) %>%
+  summarise(
+    avg_no_of_ratings = mean(no_of_ratings, na.rm = TRUE),
+    median_no_of_ratings = median(no_of_ratings, na.rm = TRUE),
+    count = n()
+  ) %>%
+  filter(count >= 50)
+
+# Plot median engagement by discount rate bins
+ggplot(discount_engagement, aes(x = discount_bin, y = median_no_of_ratings)) +
+  geom_bar(stat = "identity", fill = "coral", alpha = 0.7) +
+  geom_line(aes(group = 1), color = "darkred", size = 1.2) +
+  geom_point(color = "darkred", size = 3) +
+  geom_text(aes(label = comma(median_no_of_ratings)), vjust = -0.5, size = 3) +
+  labs(title = "Median Number of Ratings by Discount Rate",
+       subtitle = "Exploring optimal discount range for customer engagement",
+       x = "Discount Rate", 
+       y = "Median Number of Ratings") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+Products with minimal or no discounts show surprisingly high engagement. This suggests premium or high-demand products that don’t need aggressive pricing to attract customers. Engagement declines sharply as discounts increase. This might be due to moderate discounting may signal lower quality, reducing customer interest. Engagement jumps dramatically at 90%+ discounts. These are likely clearance items, or promotions designed to drive traffic and reviews.
+
+## 3.10 Discount Elasticity by Category
+
+```{r q3-elasticity-by-category, fig.height=10}
+# Compare how different categories respond to discounts
+# Select top 6 categories by product count for analysis
+top_categories <- df %>%
+  count(main_category, sort = TRUE) %>%
+  head(6) %>%
+  pull(main_category)
+
+# Pre-aggregate data to avoid memory issues
+elasticity_data <- df %>%
+  filter(main_category %in% top_categories & 
+         !is.na(discount_rate) & 
+         no_of_ratings > 0 &
+         discount_rate >= 0 & discount_rate <= 1) %>%
+  mutate(discount_bin = cut(discount_rate, 
+                            breaks = seq(0, 1, 0.2), 
+                            include.lowest = TRUE)) %>%
+  group_by(main_category, discount_bin) %>%
+  summarise(median_ratings = median(no_of_ratings, na.rm = TRUE), 
+            count = n(),
+            .groups = "drop") %>%
+  filter(count >= 20)
+
+# Create faceted plot showing discount-engagement relationship by category
+ggplot(elasticity_data, aes(x = discount_bin, y = median_ratings, fill = main_category)) +
+  geom_bar(stat = "identity") +
+  facet_wrap(~main_category, scales = "free_y", ncol = 2) +
+  labs(title = "Discount Elasticity by Category",
+       subtitle = "How customer engagement varies with discount depth across categories",
+       x = "Discount Rate", 
+       y = "Median Number of Ratings") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "none")
+```
+
+There are significant heterogeneities in how categories respond to discounting. TV, Audio & Cameras shows extreme sensitivity. This U-shaped pattern suggests consumers interpret mid-range discounts as quality signals (negative), while extreme discounts trigger bargain-hunting behavior. Appliances exhibits similar patterns. Women's Clothing and Men's Shoes show weaker but noticeable U-shapes, responding positively only to extreme discounts. Accessories, Men's Clothing, and Men's Shoes remain relatively flat across discount levels, suggesting these categories are relatively price-insensitive, likely driven by brand loyalty, preferences, or low involvement purchases where discounts don't meaningfully shift behavior.
+
+---
+
+# 4. Correlation Analysis
+
+```{r correlation-matrix, fig.height=7}
+# Select numeric variables for correlation analysis
+# Sample data if too large to avoid memory issues
+numeric_df <- df %>%
+  select(ratings, no_of_ratings, discount_price, actual_price, discount_rate) %>%
+  filter(complete.cases(.))
+
+# Sample if dataset is too large
+if(nrow(numeric_df) > 100000) {
+  set.seed(123)
+  numeric_df <- numeric_df %>% sample_n(100000)
+}
+
+# Calculate correlation matrix
+cor_matrix <- cor(numeric_df, use = "complete.obs")
+
+# Visualize correlation matrix
+# Blue = positive correlation, Red = negative correlation
+corrplot(cor_matrix, 
+         method = "color", 
+         type = "lower",
+         diag = FALSE,
+         addCoef.col = "black",
+         number.cex = 0.8,
+         tl.col = "black",
+         tl.srt = 45,
+         title = "Correlation Matrix of Numeric Variables",
+         mar = c(0, 0, 2, 0))
+```
+
+```{r correlation-table}
+# Display correlation matrix as table
+round(cor_matrix, 3) %>%
+  kable(caption = "Correlation Coefficients") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+```{r question1-kmeans-v2, message=FALSE, warning=FALSE, fig.width=8, fig.height=5}
+# ============================================================
+# Question 1: Segmentation / Targeting (K-Means Clustering)
+# ============================================================
+
+library(tidyverse)
+library(purrr)
+library(cluster)     
+library(scales)      
+library(knitr)       
+library(kableExtra)  
+
+# Aggregate to sub-category level
+
+subcat_tbl <- df %>%
+  filter(
+    !is.na(sub_category),
+    !is.na(discount_rate),
+    !is.na(is_hit),
+    !is.na(discount_price),
+    !is.na(no_of_ratings)
+  ) %>%
+  group_by(sub_category) %>%
+  summarise(
+    n_products        = n(),
+    avg_discount_rate = mean(discount_rate, na.rm = TRUE),
+    hit_rate          = mean(is_hit, na.rm = TRUE),
+    median_price      = median(discount_price, na.rm = TRUE),
+    avg_reviews       = mean(no_of_ratings, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(n_products >= 50) %>%
+  arrange(desc(n_products))
+
+cat("Sub-categories after filtering (>=50 products):", nrow(subcat_tbl), "\n")
+
+print(
+  subcat_tbl %>%
+    arrange(desc(n_products)) %>%
+    head(10) %>%
+    kable(caption = "Top 10 Sub-Categories by Product Count") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+
+
+# Transform heavy-tailed variables (log1p)
+
+subcat_tbl2 <- subcat_tbl %>%
+  mutate(
+    log_median_price = log1p(median_price),
+    log_avg_reviews  = log1p(avg_reviews)
+  )
+
+# Features for clustering (transformed)
+X <- subcat_tbl2 %>%
+  select(avg_discount_rate, hit_rate, log_median_price, log_avg_reviews)
+
+# Standardize
+X_scaled <- scale(X)
+
+# Elbow plot 
+
+set.seed(123)
+k_elbow <- 2:10
+wss <- map_dbl(k_elbow, function(k) {
+  kmeans(X_scaled, centers = k, nstart = 50)$tot.withinss
+})
+elbow_df <- tibble(k = k_elbow, wss = wss)
+
+p_elbow <- ggplot(elbow_df, aes(x = k, y = wss)) +
+  geom_line() + geom_point() +
+  scale_x_continuous(breaks = k_elbow) +
+  labs(
+    title = "Elbow Method (WSS) for K-Means (log-transformed)",
+    x = "Number of clusters (k)",
+    y = "Total within-cluster sum of squares (WSS)"
+  ) +
+  theme_minimal()
+print(p_elbow)
+
+-
+# Choose k >= 3 with min cluster size guardrail
+-
+k_grid <- 3:10
+
+sil_metrics <- map_dfr(k_grid, function(k) {
+  km <- kmeans(X_scaled, centers = k, nstart = 50)
+  ss <- silhouette(km$cluster, dist(X_scaled))
+  tibble(
+    k = k,
+    silhouette = mean(ss[, 3]),
+    min_cluster_size = min(table(km$cluster))
+  )
+})
+
+print(
+  sil_metrics %>%
+    mutate(silhouette = round(silhouette, 3)) %>%
+    arrange(desc(silhouette)) %>%
+    kable(caption = "K Selection Diagnostics (k>=3): silhouette + min cluster size") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+
+p_sil <- ggplot(sil_metrics, aes(x = k, y = silhouette)) +
+  geom_line() + geom_point() +
+  scale_x_continuous(breaks = k_grid) +
+  labs(
+    title = "Average Silhouette Score by K (log-transformed, k>=3)",
+    x = "Number of clusters (k)",
+    y = "Average silhouette score"
+  ) +
+  theme_minimal()
+print(p_sil)
+
+min_size_threshold <- 5
+candidates <- sil_metrics %>% filter(min_cluster_size >= min_size_threshold)
+
+best_k <- if (nrow(candidates) > 0) {
+  candidates %>% arrange(desc(silhouette)) %>% slice(1) %>% pull(k)
+} else {
+  sil_metrics %>% arrange(desc(silhouette)) %>% slice(1) %>% pull(k)
+}
+
+cat("Chosen k (k>=3 with min cluster size >=", min_size_threshold, "): ", best_k, "\n", sep = "")
+
+# Fit final k-means
+
+set.seed(123)
+km_final <- kmeans(X_scaled, centers = best_k, nstart = 100)
+
+subcat_clustered <- subcat_tbl2 %>%
+  mutate(cluster = factor(km_final$cluster))
+
+print(
+  subcat_clustered %>%
+    count(cluster, name = "n_subcats", sort = TRUE) %>%
+    kable(caption = "Number of Sub-Categories per Cluster (final)") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+
+# Final silhouette score for chosen model
+ss_final <- silhouette(km_final$cluster, dist(X_scaled))
+cat("Final avg silhouette:", round(mean(ss_final[, 3]), 3), "\n")
+
+# Cluster profiling
+
+cluster_profile <- subcat_clustered %>%
+  group_by(cluster) %>%
+  summarise(
+    n_subcats         = n(),
+    total_products    = sum(n_products),
+    avg_discount_rate = mean(avg_discount_rate),
+    hit_rate          = mean(hit_rate),
+    median_price      = median(median_price),
+    avg_reviews       = mean(avg_reviews),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(hit_rate))
+
+print(
+  cluster_profile %>%
+    mutate(
+      avg_discount_rate = percent(avg_discount_rate, accuracy = 0.1),
+      hit_rate          = percent(hit_rate, accuracy = 0.1),
+      median_price      = dollar(median_price),
+      avg_reviews       = round(avg_reviews, 0)
+    ) %>%
+    kable(caption = "Cluster Profile Summary (original units)") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+
+
+# 
+PCA visualization 
+
+pca <- prcomp(X_scaled)
+pca_df <- as_tibble(pca$x[, 1:2]) %>%
+  rename(PC1 = PC1, PC2 = PC2) %>%
+  bind_cols(subcat_clustered %>% select(sub_category, cluster))
+
+p_pca <- ggplot(pca_df, aes(x = PC1, y = PC2, color = cluster)) +
+  geom_point(size = 3, alpha = 0.85) +
+  labs(
+    title = "Sub-Category Clusters (PCA Projection)",
+    subtitle = "K-means on standardized features with log transforms"
+  ) +
+  theme_minimal()
+print(p_pca)
+
+# Strategy mapping (3 strategic groups)
+
+q_hit_hi  <- quantile(cluster_profile$hit_rate, 0.67, na.rm = TRUE)
+q_hit_lo  <- quantile(cluster_profile$hit_rate, 0.33, na.rm = TRUE)
+q_disc_hi <- quantile(cluster_profile$avg_discount_rate, 0.67, na.rm = TRUE)
+q_disc_lo <- quantile(cluster_profile$avg_discount_rate, 0.33, na.rm = TRUE)
+
+cluster_actions <- cluster_profile %>%
+  mutate(strategy_group = case_when(
+    hit_rate >= q_hit_hi & avg_discount_rate <= q_disc_lo ~ "High engagement / Low discount",
+    hit_rate <= q_hit_lo & avg_discount_rate >= q_disc_hi ~ "High discount / Low engagement",
+    TRUE ~ "Middle (balanced)"
+  )) %>%
+  mutate(recommendation = case_when(
+    strategy_group == "High engagement / Low discount" ~ "Reduce discount depth; protect margin. Use targeted/light promos only.",
+    strategy_group == "High discount / Low engagement" ~ "Stop blanket deep discounts; test non-price levers (ads, bundles, content) or smaller targeted discounts.",
+    TRUE ~ "Run controlled A/B tests (±5–10% discount) to estimate elasticity and optimize promo budget."
+  ))
+
+print(
+  cluster_actions %>%
+    mutate(
+      avg_discount_rate = percent(avg_discount_rate, accuracy = 0.1),
+      hit_rate          = percent(hit_rate, accuracy = 0.1),
+      median_price      = dollar(median_price),
+      avg_reviews       = round(avg_reviews, 0)
+    ) %>%
+    select(cluster, n_subcats, avg_discount_rate, hit_rate, median_price, avg_reviews,
+           strategy_group, recommendation) %>%
+    kable(caption = "Cluster → Strategy Group → Recommended Action") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+
+
+# Attach actions + build examples
+
+subcat_actions <- subcat_clustered %>%
+  left_join(cluster_actions %>% select(cluster, strategy_group, recommendation), by = "cluster") %>%
+  arrange(cluster, desc(hit_rate))
+
+examples_by_cluster <- subcat_actions %>%
+  group_by(cluster) %>%
+  arrange(desc(hit_rate)) %>%
+  slice_head(n = 10) %>%
+  select(cluster, strategy_group, sub_category, n_products,
+         avg_discount_rate, hit_rate, median_price, avg_reviews)
+
+print(
+  examples_by_cluster %>%
+    mutate(
+      avg_discount_rate = percent(avg_discount_rate, accuracy = 0.1),
+      hit_rate          = percent(hit_rate, accuracy = 0.1),
+      median_price      = dollar(median_price),
+      avg_reviews       = round(avg_reviews, 0)
+    ) %>%
+    kable(caption = "Top 10 Sub-Categories by Hit Rate (within each cluster) + strategy group") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+
+print(head(subcat_actions, 15))
+
+
+```
+
+
+Insights from the correlation matrix:
+
+1. Both discount_price and actual_price show negligible correlations with no_of_ratings. This suggests that price does not drive customer engagement, and factors beyond pricing (e.g. product quality, reviews, category) may be more influential in attracting customer reviews.
+2. The correlation between ratings and no_of_ratings is very weak. This implies that highly-rated products do not necessarily accumulate more reviews. Review volume may be driven more by product visibility or marketing efforts rather than quality.
+3. As expected, discount_price and actual_price are highly correlated. 
+4. discount_rate shows a moderate negative correlation with both discount_price and actual_price. This indicates that cheaper products tend to have deeper discounts, while premium products maintain pricing integrity.
+5. The weak negative correlation between discount_rate and ratings suggests that heavy discounting does not improve product ratings, and may even be associated with slightly lower-rated products. This might be indicative that discount strategy should be differentiated by category and product positioning rather than applied uniformly.
+
+---
+
+# 5. Summary Statistics
+
+## 5.1 Overall Dataset Summary
+
+```{r overall-summary}
+# Create comprehensive summary of the entire dataset
+# Use a simple data frame instead of pivot_longer to avoid type conflicts
+overall_summary <- data.frame(
+  Metric = c("Total Products", "Average Rating", "Median Price", 
+             "Average Discount Rate", "Overall Hit Rate", 
+             "Main Categories", "Sub Categories"),
+  Value = c(
+    comma(nrow(df)),
+    round(mean(df$ratings, na.rm = TRUE), 2),
+    comma(round(median(df$discount_price, na.rm = TRUE), 0)),
+    percent(mean(df$discount_rate, na.rm = TRUE), accuracy = 0.1),
+    percent(mean(df$is_hit, na.rm = TRUE), accuracy = 0.1),
+    n_distinct(df$main_category),
+    n_distinct(df$sub_category)
+  )
+)
+
+overall_summary %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+## 5.2 Category-Level Summary
+
+```{r category-summary}
+# Create comprehensive summary table by main category
+category_summary <- df %>%
+  group_by(main_category) %>%
+  summarise(
+    product_count = n(),
+    avg_rating = round(mean(ratings, na.rm = TRUE), 2),
+    avg_discount_pct = round(mean(discount_rate, na.rm = TRUE) * 100, 1),
+    median_price = round(median(discount_price, na.rm = TRUE), 0),
+    hit_rate_pct = round(mean(is_hit, na.rm = TRUE) * 100, 1),
+    avg_reviews = round(mean(no_of_ratings, na.rm = TRUE), 0)
+  ) %>%
+  arrange(desc(product_count))
+
+category_summary %>%
+  kable(col.names = c("Category", "Products", "Avg Rating", "Avg Discount %", 
+                      "Median Price", "Hit Rate %", "Avg Reviews")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed")) %>%
+  scroll_box(height = "400px")
+```
+
+

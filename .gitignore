@@ -1,0 +1,49 @@
+# =============================================================================
+# Raw data — too large for GitHub (188 MB Amazon CSV exceeds the 100 MB hard limit)
+# Download instructions are in data/README.md
+# =============================================================================
+data/Amazon-Products.csv
+data/flipkart_com-ecommerce_sample.csv
+data/*.csv
+!data/samples/*.csv
+
+# =============================================================================
+# R / RStudio artifacts
+# =============================================================================
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.Renviron
+*.Rproj
+*_cache/
+*_files/
+analysis/*_cache/
+analysis/*_files/
+archive/*_cache/
+archive/*_files/
+
+# Knitted intermediates (keep only the curated ones in reports/)
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+
+# =============================================================================
+# Python (just in case any helper scripts get added)
+# =============================================================================
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# =============================================================================
+# OS / editor junk
+# =============================================================================
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

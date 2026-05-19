@@ -1,0 +1,1764 @@
+---
+title: "Amazon India Pricing and Engagement Analysis: Final Phase"
+author: "Group 5: Jennifer Sun, Srinidhi Jagannathan, Yaqing He (Rachel), Yi Zhang"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    theme: flatly
+    highlight: tango
+    code_folding: show
+  pdf_document:
+    latex_engine: xelatex
+    toc: true
+    toc_depth: 3
+urlcolor: blue
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 10,
+  fig.height = 6,
+  cache = TRUE
+)
+```
+
+```{r load-packages-and-data, include=FALSE}
+# Core packages
+library(tidyverse)
+library(scales)
+library(corrplot)
+library(gridExtra)
+library(knitr)
+library(kableExtra)
+library(tidytext)   # for text features in Section 3.11
+library(stringr)
+library(caret)
+library(ROCR)
+library(broom)
+
+# --- Load datasets ---
+# Set working directory to folder containing both data files before knitting
+# setwd("your/path/here")
+
+# Primary dataset: Amazon India product listings
+df_raw <- read.csv("Amazon-Products.csv")
+
+# Secondary dataset: Flipkart product listings
+# Source: https://www.kaggle.com/datasets/PromptCloudHQ/flipkart-products
+ext_raw <- read.csv("flipkart_com-ecommerce_sample.csv", stringsAsFactors = FALSE)
+```
+
+---
+
+# 1. Introduction
+
+## 1.1 Company Overview
+
+Amazon is the world's largest e-commerce platform. Founded in 1994 as an online bookstore, it has grown into a comprehensive marketplace spanning virtually every product category. Amazon operates on a hybrid model: it sells products directly while also hosting third-party sellers who account for the majority of total units sold.
+
+In India, Amazon launched in 2013 and has since grown into one of the country's two dominant e-commerce players. Amazon India's strategy centers on three pillars: competitive pricing, broad selection, and delivery reliability through the Prime membership program and its Fulfillment by Amazon (FBA) logistics network.
+
+## 1.2 Data Overview
+
+The primary dataset contains approximately 1 million Amazon India product listings. All prices are denominated in Indian Rupees (INR). The key fields are described below.
+
+| Field | Description |
+|-------|-------------|
+| name | Product title |
+| main_category | Primary product category |
+| sub_category | Secondary product classification |
+| ratings | Average customer rating (0–5 stars) |
+| no_of_ratings | Total number of customer reviews |
+| discount_price | Current selling price (INR) |
+| actual_price | Original listed price (INR) |
+| image | Product image URL |
+| link | Product page URL |
+
+## 1.3 Secondary Dataset: Why Flipkart?
+
+### 1.3.1 The Competitive Landscape
+
+In India's e-commerce market, Amazon India and Flipkart (now majority-owned by Walmart) constitute a clear duopoly. Together they account for the overwhelming majority of organized online retail in the country. This makes Flipkart the natural and most relevant competitive benchmark for any pricing analysis of Amazon India.
+
+The two platforms compete directly across most major product categories — electronics, fashion, home goods, appliances — and target substantially overlapping customer bases, particularly in Tier 1 cities. Because of this direct overlap, Flipkart's category-level pricing and discount behavior represents a genuine competitive signal that Amazon product managers would track and respond to.
+
+### 1.3.2 Key Differences in Positioning
+
+Despite broad overlap, the two platforms have meaningfully different strategic positioning, summarized below.
+
+| Dimension | Flipkart | Amazon India |
+|-----------|----------|--------------|
+| Brand identity | "Most Indian" platform; emphasizes value, festivals, local culture | "Most trusted" platform; emphasizes quality, reliability, global standards |
+| Category strength | Fashion and apparel (via Myntra), smartphones | Consumer electronics, home goods, premium brands |
+| Target customer | Price-sensitive buyers; Tier 2 and Tier 3 cities | Urban middle class and Prime subscribers; Tier 1 cities |
+| Flagship sale event | Big Billion Days — tied to Diwali, strong cultural resonance | Great Indian Festival — aligned with festivals but follows more uniform global cadence |
+| Logistics emphasis | Wide last-mile network via Ekart, strong in remote areas | Prime delivery speed and reliability; more standardized infrastructure |
+
+These differences have direct implications for discount strategy. Flipkart's stronger presence in fashion and price-sensitive segments means it tends to run deeper discounts in those categories to acquire and retain customers. Amazon, with a stronger position in electronics and premium segments, may sustain lower discount depths in categories where brand trust and product quality drive purchase decisions more than price.
+
+### 1.3.3 Why Flipkart Data Adds Value to This Analysis
+
+Our primary dataset shows that Amazon India applies an average discount rate of approximately 51% across all categories — but this single number masks enormous variation. Electronics categories show hit rates (top 10% by review volume) as high as 23%, while fashion categories with 60% discounts achieve hit rates below 5%. This disconnect between discount depth and customer engagement suggests that the relevant question is not "how deep is Amazon's discount?" but "how does Amazon's discount compare to what customers can get from Flipkart for the same type of product?"
+
+The Flipkart dataset (sourced from Kaggle, covering product listings with retail price, discounted price, and category) allows us to compute a **discount gap** variable: for each Amazon product category, we calculate the difference between Amazon's average discount rate and Flipkart's average discount rate in the matched category. A positive gap means Amazon is more aggressively discounted than its main competitor; a negative gap means Amazon is leaving price advantage on the table.
+
+This competitive framing converts a purely descriptive pricing analysis into a strategically actionable one. It allows us to ask: does maintaining a discount advantage over Flipkart actually translate into higher customer engagement? And does this relationship vary across categories in ways that should inform how Amazon allocates its promotional budget?
+
+The Flipkart dataset is loaded and explored after the Amazon primary data EDA in Section 5, and the merged competitive analysis is conducted in the modeling sections.
+
+---
+
+# 2. Data Loading and Cleaning
+
+## 2.1 Load Primary Dataset
+
+```{r load-data}
+df <- df_raw
+
+# Preview first rows with special characters removed for display
+head(df) %>%
+  mutate(across(where(is.character), ~gsub("[^[:alnum:][:space:].,/-]", "", .))) %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+## 2.2 Data Structure
+
+```{r data-structure}
+str(df)
+```
+
+## 2.3 Duplicate Check
+
+```{r duplicate-check}
+dup_urls <- df %>% group_by(link) %>% filter(n() > 1) %>% ungroup()
+cat("Duplicate URLs found:", nrow(dup_urls), "\n")
+cat("Unique products with duplicates:", n_distinct(dup_urls$link), "\n")
+```
+
+## 2.4 Missing Value Analysis
+
+```{r missing-values}
+# Remove index columns if present
+if ("X" %in% colnames(df)) df <- df %>% select(-X)
+if ("Unnamed..0" %in% colnames(df)) df <- df %>% select(-Unnamed..0)
+
+# Convert prices from INR to USD (1 INR = 0.012 USD, approx rate: 1 USD = 83.33 INR)
+INR_TO_USD <- 0.012
+
+df <- df %>%
+  mutate(
+    ratings = as.numeric(ratings),
+    no_of_ratings = as.numeric(gsub(",", "", no_of_ratings)),
+    discount_price = as.numeric(gsub("[^0-9.]", "", discount_price)) * INR_TO_USD,
+    actual_price   = as.numeric(gsub("[^0-9.]", "", actual_price))   * INR_TO_USD
+  ) %>%
+  mutate(across(where(is.character), ~na_if(trimws(.), "")))
+
+# Summarize missing values
+df %>%
+  summarise(across(everything(), ~sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "Column", values_to = "Missing") %>%
+  mutate(Rate = round(Missing / nrow(df) * 100, 1)) %>%
+  arrange(desc(Rate)) %>%
+  kable(col.names = c("Column", "Missing Count", "Missing Rate (%)")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+## 2.5 Missing Value Treatment
+
+```{r missing-treatment}
+# Drop rows where ratings or no_of_ratings are missing — these are essential for all three questions
+df <- df %>% filter(!is.na(ratings) & !is.na(no_of_ratings))
+```
+
+Rows with missing `ratings` or `no_of_ratings` are removed because customer engagement is the central outcome variable across all three marketing questions. Rows with missing prices are retained for now and handled within specific analyses.
+
+## 2.6 Outlier Treatment
+
+```{r outlier-treatment}
+# Cap prices at 99th percentile to reduce distortion from extreme listings
+p99_actual   <- quantile(df$actual_price,   0.99, na.rm = TRUE)
+p99_discount <- quantile(df$discount_price, 0.99, na.rm = TRUE)
+
+df <- df %>%
+  mutate(
+    ratings      = ifelse(ratings < 0 | ratings > 5, NA, ratings),
+    actual_price = ifelse(actual_price <= 0 | actual_price > p99_actual, NA, actual_price),
+    discount_price = ifelse(discount_price <= 0 | discount_price > p99_discount, NA, discount_price)
+  ) %>%
+  filter(!is.na(ratings), !is.na(actual_price), !is.na(discount_price)) %>%
+  filter(discount_price <= actual_price)
+
+# Summary after cleaning
+data.frame(
+  Variable = c("Ratings", "No. of Ratings", "Discount Price (USD)", "Actual Price (USD)"),
+  Mean   = c(mean(df$ratings), mean(df$no_of_ratings), mean(df$discount_price), mean(df$actual_price)),
+  Median = c(median(df$ratings), median(df$no_of_ratings), median(df$discount_price), median(df$actual_price)),
+  SD     = c(sd(df$ratings), sd(df$no_of_ratings), sd(df$discount_price), sd(df$actual_price))
+) %>%
+  mutate(across(where(is.numeric), ~round(., 2))) %>%
+  kable(caption = "Summary Statistics After Cleaning (Prices in USD)") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+## 2.7 Feature Engineering
+
+```{r feature-engineering}
+df <- df %>%
+  mutate(
+    # Discount rate: proportion of price reduction
+    discount_rate = case_when(
+      is.na(actual_price) | is.na(discount_price) ~ NA_real_,
+      actual_price == 0 ~ NA_real_,
+      TRUE ~ 1 - discount_price / actual_price
+    ),
+    # Price tier based on discounted price
+    price_tier = cut(discount_price,
+                     breaks = c(0, 6, 24, 120, Inf),
+                     labels = c("Low", "Medium", "High", "Premium"),
+                     include.lowest = TRUE),
+    # Discount intensity tier
+    discount_tier = cut(discount_rate,
+                        breaks = c(-Inf, 0.1, 0.3, 0.5, Inf),
+                        labels = c("No/Light", "Moderate", "Heavy", "Extreme")),
+    # Hit product: top 10% by number of ratings
+    is_hit = ifelse(no_of_ratings >= quantile(no_of_ratings, 0.9, na.rm = TRUE), 1, 0)
+  )
+
+cat("Hit threshold (90th percentile of no_of_ratings):",
+    quantile(df$no_of_ratings, 0.9, na.rm = TRUE), "\n")
+cat("Records after cleaning:", nrow(df), "\n")
+```
+
+The `discount_rate` variable captures the proportion of price reduction. `price_tier` and `discount_tier` group products into comparable pricing and promotional buckets. `is_hit` flags products in the top decile by review count — our proxy for high customer engagement.
+
+---
+
+# 3. Exploratory Data Analysis: Amazon Primary Data
+
+## 3.1 Distribution of Key Numeric Variables
+
+```{r univariate-numeric, fig.height=10}
+p1 <- ggplot(df %>% filter(!is.na(ratings)), aes(x = ratings)) +
+  geom_histogram(binwidth = 0.2, fill = "steelblue", color = "white") +
+  geom_vline(xintercept = mean(df$ratings, na.rm = TRUE),
+             color = "red", linetype = "dashed") +
+  scale_x_continuous(limits = c(0, 5)) +
+  labs(title = "Distribution of Product Ratings",
+       subtitle = "Red dashed line = mean rating",
+       x = "Rating", y = "Count") +
+  theme_minimal()
+
+p2 <- ggplot(df %>% filter(no_of_ratings >= 1), aes(x = no_of_ratings)) +
+  geom_histogram(bins = 50, fill = "darkgreen", color = "white") +
+  scale_x_log10(labels = comma) +
+  labs(title = "Distribution of Number of Ratings (Log Scale)",
+       subtitle = "Highly right-skewed: most products have few reviews",
+       x = "Number of Ratings", y = "Count") +
+  theme_minimal()
+
+p3 <- ggplot(df %>% filter(discount_price > 0), aes(x = discount_price)) +
+  geom_histogram(bins = 50, fill = "coral", color = "white") +
+  scale_x_log10(labels = comma) +
+  labs(title = "Distribution of Discount Price (USD, Log Scale)",
+       x = "Discount Price (USD)", y = "Count") +
+  theme_minimal()
+
+p4 <- ggplot(df %>% filter(!is.na(discount_rate), discount_rate >= 0, discount_rate <= 1),
+             aes(x = discount_rate)) +
+  geom_histogram(binwidth = 0.05, fill = "purple", color = "white") +
+  geom_vline(xintercept = mean(df$discount_rate, na.rm = TRUE),
+             color = "red", linetype = "dashed") +
+  scale_x_continuous(labels = percent) +
+  labs(title = "Distribution of Discount Rate",
+       subtitle = "Red dashed line = mean discount rate",
+       x = "Discount Rate", y = "Count") +
+  theme_minimal()
+
+grid.arrange(p1, p2, p3, p4, ncol = 2)
+```
+
+Most product ratings fall between 3.0 and 4.5, with a mean near 3.8–3.9. The number of ratings is highly right-skewed: most products accumulate only a handful of reviews, while a small number of products attract tens of thousands. Discount prices span a wide range on the log scale, reflecting the diversity of product categories. The discount rate distribution peaks in the 40–70% range, with a mean near 50%, indicating that heavy discounting is the norm on Amazon India rather than the exception.
+
+## 3.2 Product Distribution by Category
+
+```{r univariate-categorical, fig.height=8}
+p5 <- df %>%
+  count(main_category, sort = TRUE) %>%
+  head(15) %>%
+  ggplot(aes(x = reorder(main_category, n), y = n)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  geom_text(aes(label = comma(n)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Top 15 Main Categories by Product Count",
+       x = NULL, y = "Number of Products") +
+  theme_minimal()
+
+p6 <- df %>%
+  count(sub_category, sort = TRUE) %>%
+  head(20) %>%
+  ggplot(aes(x = reorder(sub_category, n), y = n)) +
+  geom_bar(stat = "identity", fill = "darkgreen") +
+  geom_text(aes(label = comma(n)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Top 20 Sub-Categories by Product Count",
+       x = NULL, y = "Number of Products") +
+  theme_minimal()
+
+grid.arrange(p5, p6, ncol = 1)
+```
+
+The dataset is highly concentrated in a few categories. Accessories and Women's Clothing each account for around 60,000 products, followed by TV, Audio & Cameras at around 45,000. This concentration means that any overall statistic — average discount rate, average rating — is heavily influenced by fashion and electronics. At the sub-category level, the dominance is even clearer: Clothing, Bags & Luggage, and Men's Fashion are the three largest groups. This implies that patterns observed at the dataset level often reflect fashion-category dynamics rather than the full marketplace.
+
+## 3.3 Average Discount Rate by Category
+
+```{r discount-by-category}
+cat_discount <- df %>%
+  filter(!is.na(discount_rate)) %>%
+  group_by(main_category) %>%
+  filter(n() >= 100) %>%
+  summarise(
+    avg_dr  = mean(discount_rate, na.rm = TRUE),
+    se_dr   = sd(discount_rate, na.rm = TRUE) / sqrt(n()),
+    count   = n()
+  ) %>%
+  arrange(desc(avg_dr))
+
+ggplot(cat_discount, aes(x = reorder(main_category, avg_dr), y = avg_dr)) +
+  geom_col(fill = "steelblue") +
+  geom_errorbar(aes(ymin = avg_dr - se_dr, ymax = avg_dr + se_dr),
+                width = 0.3, color = "darkblue") +
+  geom_text(aes(label = percent(avg_dr, accuracy = 1)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = percent, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Average Discount Rate by Main Category",
+       subtitle = "Categories with 100+ products | Error bars = Standard Error",
+       x = NULL, y = "Average Discount Rate") +
+  theme_minimal()
+```
+
+Discount rates vary substantially across categories. Women's Clothing and Accessories carry the highest average discounts, approaching 60%. Grocery and Gourmet Foods sits at the low end near 23%, reflecting tighter margins for consumable goods. Most electronics and appliance categories cluster in the 40–50% range. The narrow error bars indicate that these differences are consistent within each category, not driven by a few outliers. This variation alone suggests that a uniform discount policy would be inefficient: it would over-discount in categories where customers do not require large price reductions to engage, and potentially under-discount in categories where price sensitivity is genuinely high.
+
+## 3.4 Price Distribution by Category
+
+```{r price-by-category, fig.height=8}
+ggplot(df %>% filter(discount_price > 0),
+       aes(x = reorder(main_category, discount_price, FUN = median), y = discount_price)) +
+  geom_boxplot(fill = "lightblue", outlier.alpha = 0.1) +
+  coord_flip() +
+  scale_y_log10(labels = comma) +
+  labs(title = "Price Distribution by Main Category (USD, Log Scale)",
+       x = NULL, y = "Discount Price (USD)") +
+  theme_minimal()
+```
+
+Electronics-adjacent categories (TV/Audio/Cameras, Appliances, Men's Shoes) show both higher median prices and wider price spreads, reflecting genuine product heterogeneity — a $10 cable and a $500 TV both fall under the same category umbrella. Fashion and grocery categories cluster at lower prices with narrower spreads. The category "Home, Kitchen, Pets" shows an unexpectedly high median, likely because it aggregates large appliances with low-cost household goods.
+
+## 3.5 Discount Rate vs Average Rating
+
+```{r discount-vs-rating}
+df %>%
+  filter(!is.na(discount_rate), discount_rate >= 0, discount_rate <= 1, !is.na(ratings)) %>%
+  mutate(discount_bin = cut(discount_rate, breaks = seq(0, 1, 0.1), include.lowest = TRUE)) %>%
+  group_by(discount_bin) %>%
+  filter(n() >= 50) %>%
+  summarise(avg_rating = mean(ratings, na.rm = TRUE)) %>%
+  ggplot(aes(x = discount_bin, y = avg_rating)) +
+  geom_col(fill = "coral") +
+  geom_hline(yintercept = mean(df$ratings, na.rm = TRUE),
+             linetype = "dashed", color = "red") +
+  geom_text(aes(label = round(avg_rating, 2)), vjust = -0.4, size = 3) +
+  labs(title = "Average Rating by Discount Rate Bins",
+       subtitle = "Red dashed line = overall average rating",
+       x = "Discount Rate Bin", y = "Average Rating") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+There is a consistent, if modest, negative relationship between discount depth and average rating. Products with minimal discounts (0–10%) average about 3.98 stars, while those with extreme discounts (80–100%) average around 3.72. This pattern is consistent with two explanations: sellers may apply larger discounts to products with lower quality signals to drive traffic, or consumers may associate heavily discounted products with lower quality. Either way, the finding suggests that heavy discounting is not a straightforward path to better product reputation.
+
+## 3.6 Rating vs Number of Ratings
+
+```{r rating-vs-count}
+set.seed(123)
+df %>%
+  filter(no_of_ratings > 0, !is.na(ratings)) %>%
+  sample_n(min(10000, n())) %>%
+  ggplot(aes(x = ratings, y = no_of_ratings)) +
+  geom_point(alpha = 0.3, color = "steelblue") +
+  scale_y_log10(labels = comma) +
+  geom_smooth(method = "lm", color = "red", se = TRUE) +
+  labs(title = "Ratings vs Number of Ratings (Sample of 10,000)",
+       subtitle = "Red line = linear trend",
+       x = "Rating", y = "Number of Ratings (Log Scale)") +
+  theme_minimal()
+```
+
+The relationship between star rating and review volume is weak. At every rating level, the number of reviews spans several orders of magnitude. This tells us that product quality alone does not explain which products accumulate large review volumes. Other factors — category popularity, search visibility, promotional investment, pricing — appear to matter more. This motivates our prediction question: what combination of features, beyond rating alone, predicts whether a product will become a high-engagement "hit"?
+
+## 3.7 Hit Rate by Category
+
+```{r hit-by-category}
+df %>%
+  filter(!is.na(is_hit)) %>%
+  group_by(main_category) %>%
+  filter(n() >= 100) %>%
+  summarise(hit_rate = mean(is_hit), count = n()) %>%
+  arrange(desc(hit_rate)) %>%
+  ggplot(aes(x = reorder(main_category, hit_rate), y = hit_rate)) +
+  geom_col(fill = "purple") +
+  geom_text(aes(label = percent(hit_rate, accuracy = 0.1)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = percent, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Hit Rate by Main Category",
+       subtitle = "Hit = top 10% by number of ratings | Categories with 100+ products",
+       x = NULL, y = "Hit Rate") +
+  theme_minimal()
+```
+
+Hit rates — the share of products in the top 10% by review count — differ dramatically across categories. TV, Audio & Cameras and Toys & Baby Products lead at around 23%, while Men's Clothing and Women's Shoes trail below 5%. This gap of nearly 20 percentage points is not explained by discount depth alone (fashion categories have among the highest discounts). The implication is that factors intrinsic to each category — purchase frequency, gifting behavior, product standardization, social sharing — drive review accumulation. Discount strategy alone is unlikely to close this gap; what matters is whether discounts are calibrated to the category's baseline engagement level.
+
+## 3.8 Hit Rate by Rating Level
+
+```{r hit-by-rating}
+df %>%
+  filter(!is.na(ratings), !is.na(is_hit)) %>%
+  mutate(rating_bin = cut(ratings,
+                          breaks = c(0, 3, 3.5, 4, 4.5, 5),
+                          labels = c("0–3", "3–3.5", "3.5–4", "4–4.5", "4.5–5"),
+                          include.lowest = TRUE)) %>%
+  group_by(rating_bin) %>%
+  summarise(hit_rate = mean(is_hit), count = n()) %>%
+  ggplot(aes(x = rating_bin, y = hit_rate)) +
+  geom_col(fill = "orange") +
+  geom_text(aes(label = paste0(percent(hit_rate, accuracy = 0.1), "\n(n=", comma(count), ")")),
+            vjust = -0.2, size = 3.5) +
+  scale_y_continuous(labels = percent, expand = expansion(mult = c(0, 0.2))) +
+  labs(title = "Hit Rate by Rating Level",
+       x = "Rating Range", y = "Hit Rate") +
+  theme_minimal()
+```
+
+Products rated 4.0–4.5 stars achieve the highest hit rate at 20.5%. The very highest-rated products (4.5–5 stars) show lower hit rates, likely because many new or niche products receive a few perfect ratings before accumulating broad review volume. Products below 3.5 stars rarely become hits. This non-linear pattern suggests that rating quality is a meaningful predictor of engagement, but the relationship is not simply "higher is better."
+
+## 3.9 Discount Rate vs Customer Engagement
+
+```{r discount-engagement}
+df %>%
+  filter(!is.na(discount_rate), no_of_ratings > 0,
+         discount_rate >= 0, discount_rate <= 1) %>%
+  mutate(discount_bin = cut(discount_rate, breaks = seq(0, 1, 0.1), include.lowest = TRUE)) %>%
+  group_by(discount_bin) %>%
+  filter(n() >= 50) %>%
+  summarise(median_ratings = median(no_of_ratings), count = n()) %>%
+  ggplot(aes(x = discount_bin, y = median_ratings)) +
+  geom_col(fill = "coral", alpha = 0.7) +
+  geom_line(aes(group = 1), color = "darkred") +
+  geom_point(color = "darkred", size = 3) +
+  geom_text(aes(label = comma(median_ratings)), vjust = -0.5, size = 3) +
+  labs(title = "Median Number of Ratings by Discount Rate Bin",
+       x = "Discount Rate", y = "Median Number of Ratings") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+The relationship between discount rate and customer engagement is not linear and not straightforwardly positive. Products with very low discounts (0–10%) show surprisingly high median review counts, suggesting that premium or high-demand products do not require aggressive pricing to attract customers. As discounts increase to the moderate range (30–70%), engagement falls. At extreme discount levels (90%+), engagement rises again, likely driven by clearance events or flash promotions that temporarily drive large purchase volumes and subsequent reviews. This non-monotonic pattern is a key finding: it suggests that moderate discounting may not be the most effective lever for driving engagement, and that the optimal discount depth varies by product type.
+
+## 3.10 Discount Elasticity by Category
+
+```{r elasticity-by-category, fig.height=10}
+top6 <- df %>% count(main_category, sort = TRUE) %>% head(6) %>% pull(main_category)
+
+df %>%
+  filter(main_category %in% top6, !is.na(discount_rate),
+         no_of_ratings > 0, discount_rate >= 0, discount_rate <= 1) %>%
+  mutate(discount_bin = cut(discount_rate, breaks = seq(0, 1, 0.2), include.lowest = TRUE)) %>%
+  group_by(main_category, discount_bin) %>%
+  summarise(median_ratings = median(no_of_ratings), count = n(), .groups = "drop") %>%
+  filter(count >= 20) %>%
+  ggplot(aes(x = discount_bin, y = median_ratings, fill = main_category)) +
+  geom_col() +
+  facet_wrap(~main_category, scales = "free_y", ncol = 2) +
+  labs(title = "Discount Elasticity by Category",
+       subtitle = "How engagement varies with discount depth across the top 6 categories",
+       x = "Discount Rate", y = "Median Number of Ratings") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "none")
+```
+
+The faceted view confirms that discount-engagement relationships are category-specific. TV, Audio & Cameras shows a pronounced U-shape: engagement is highest at very low or very high discounts, and lower in the middle range. This pattern is consistent with a quality-signal interpretation: moderate discounts on electronics make consumers question product authenticity, while extreme discounts signal a genuine bargain. Appliances shows a similar pattern. In contrast, Accessories and Men's Clothing are relatively flat across discount levels, suggesting that discount depth is not a primary driver of engagement in these categories — purchase decisions are more likely driven by brand preference, style, or occasion.
+
+## 3.11 Text Features from Product Titles
+
+Pricing and category variables explain part of the engagement story, but product titles carry additional information visible to consumers before any purchase decision. We extract two title-level features that will serve as early predictors in the Q2 classification model: title length (word count) and title segment (value vs premium positioning based on keyword detection). These features are available for any new product listing from day one, making them practically useful for scoring products before they accumulate reviews.
+
+```{r text-features, message=FALSE}
+library(tidytext)
+library(stringr)
+
+# Build title features on the cleaned df
+text_features <- df %>%
+  filter(!is.na(name), name != "") %>%
+  mutate(
+    title_word_len = str_count(name, "\\S+"),
+    contains_value_cue = as.integer(str_detect(
+      str_to_lower(name), "\\b(pack|combo|set|free|deal|value|budget)\\b")),
+    contains_premium_cue = as.integer(str_detect(
+      str_to_lower(name), "\\b(premium|luxury|gold|pro|ultra|signature)\\b")),
+    title_segment = case_when(
+      contains_value_cue == 1 & contains_premium_cue == 0 ~ "Value Cue",
+      contains_value_cue == 0 & contains_premium_cue == 1 ~ "Premium Cue",
+      contains_value_cue == 1 & contains_premium_cue == 1 ~ "Mixed Cue",
+      TRUE ~ "Neutral"
+    )
+  )
+
+# Sentiment score per product title using Bing lexicon
+tokens <- text_features %>%
+  select(name, title_word_len, contains_value_cue, contains_premium_cue,
+         title_segment, is_hit, no_of_ratings, discount_rate) %>%
+  mutate(doc_id = row_number()) %>%
+  unnest_tokens(word, name) %>%
+  anti_join(stop_words, by = "word") %>%
+  filter(!str_detect(word, "^[0-9]+$"))
+
+sentiment_doc <- tokens %>%
+  inner_join(get_sentiments("bing"), by = "word") %>%
+  mutate(sentiment_value = ifelse(sentiment == "positive", 1, -1)) %>%
+  group_by(doc_id) %>%
+  summarise(title_sentiment_net = sum(sentiment_value), .groups = "drop")
+
+text_features <- text_features %>%
+  mutate(doc_id = row_number()) %>%
+  left_join(sentiment_doc, by = "doc_id") %>%
+  mutate(title_sentiment_net = replace_na(title_sentiment_net, 0))
+```
+
+### 3.11.1 Distribution of Title Length
+
+```{r title-length-dist}
+ggplot(text_features %>% filter(title_word_len <= 50), aes(x = title_word_len)) +
+  geom_histogram(binwidth = 2, fill = "steelblue", color = "white") +
+  geom_vline(xintercept = mean(text_features$title_word_len, na.rm = TRUE),
+             color = "red", linetype = "dashed") +
+  labs(title = "Distribution of Product Title Length (Word Count)",
+       subtitle = "Red dashed line = mean title length | Capped at 50 words for display",
+       x = "Number of Words in Title", y = "Count") +
+  theme_minimal()
+```
+
+```{r title-length-summary, echo=FALSE}
+cat("Title length — Min:", min(text_features$title_word_len),
+    "| Max:", max(text_features$title_word_len),
+    "| Mean:", round(mean(text_features$title_word_len), 1),
+    "| Median:", median(text_features$title_word_len), "\n")
+```
+
+Title length ranges widely. Most titles fall between 5 and 20 words, with a mean around 10–12 words. Very short titles (under 5 words) tend to be generic listings; very long titles (30+ words) are often keyword-stuffed to improve search ranking. The distribution is right-skewed, consistent with a small number of sellers packing titles with attributes and specifications. Title length is included in the Q2 model as a proxy for listing completeness and search optimization effort.
+
+### 3.11.2 Title Segment Distribution and Hit Rate
+
+```{r title-segment-dist}
+# Segment counts
+seg_counts <- text_features %>% count(title_segment, sort = TRUE)
+
+p_seg1 <- ggplot(seg_counts, aes(x = reorder(title_segment, n), y = n)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = comma(n)), hjust = -0.1, size = 3.5) +
+  coord_flip() +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Product Count by Title Segment",
+       x = NULL, y = "Number of Products") +
+  theme_minimal()
+
+# Hit rate by segment
+p_seg2 <- text_features %>%
+  group_by(title_segment) %>%
+  summarise(hit_rate = mean(is_hit, na.rm = TRUE), count = n()) %>%
+  ggplot(aes(x = reorder(title_segment, hit_rate), y = hit_rate)) +
+  geom_col(fill = "coral") +
+  geom_text(aes(label = percent(hit_rate, accuracy = 0.1)), hjust = -0.1, size = 3.5) +
+  coord_flip() +
+  scale_y_continuous(labels = percent, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Hit Rate by Title Segment",
+       x = NULL, y = "Hit Rate") +
+  theme_minimal()
+
+grid.arrange(p_seg1, p_seg2, ncol = 2)
+```
+
+The majority of product titles are Neutral — they contain neither explicit value nor premium cues. A smaller subset uses Value Cue language ("pack", "combo", "deal") and an even smaller subset uses Premium Cue language ("premium", "pro", "luxury"). The hit rate comparison across segments is informative: Premium Cue products tend to show higher hit rates than Value Cue products, consistent with the earlier finding that heavily discounted (and implicitly value-positioned) products do not necessarily accumulate more reviews. This suggests that how a product is described in its title carries a signal about its market positioning that goes beyond price alone. Both `title_word_len` and `title_sentiment_net` will be included as predictors in the Q2 logistic regression model, where they serve as early signals of hit potential that are observable before any reviews have accumulated.
+
+---
+
+# 4. Correlation Analysis
+
+```{r correlation-matrix, fig.height=7}
+numeric_df <- df %>%
+  select(ratings, no_of_ratings, discount_price, actual_price, discount_rate) %>%
+  filter(complete.cases(.))
+
+# Sample for computation efficiency
+if (nrow(numeric_df) > 100000) {
+  set.seed(123)
+  numeric_df <- numeric_df %>% sample_n(100000)
+}
+
+cor_matrix <- cor(numeric_df, use = "complete.obs")
+
+corrplot(cor_matrix,
+         method = "color",
+         type = "lower",
+         diag = FALSE,
+         addCoef.col = "black",
+         number.cex = 0.8,
+         tl.col = "black",
+         tl.srt = 45,
+         title = "Correlation Matrix of Numeric Variables",
+         mar = c(0, 0, 2, 0))
+```
+
+```{r correlation-table}
+round(cor_matrix, 3) %>%
+  kable(caption = "Correlation Coefficients") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+The correlation matrix confirms several patterns observed in the bivariate charts. The correlation between `discount_rate` and `no_of_ratings` is essentially zero (approximately −0.01), indicating that a product's own discount depth explains almost nothing about its review volume. Similarly, the correlations between price variables and engagement are near zero. Ratings and number of ratings have a weak positive relationship, consistent with the scatterplot. The strong positive correlation between `discount_price` and `actual_price` is expected — more expensive products tend to still be more expensive after discounting. The moderate negative correlation between `discount_rate` and price variables indicates that cheaper products tend to receive deeper discounts.
+
+These findings directly inform our analytical choices in the three marketing questions that follow: the absence of a linear price-engagement relationship motivates a clustering approach to identify sub-category groups that behave differently (Q1); the multidimensional nature of hit prediction rules out any single-variable model and supports a logistic regression with multiple predictors including a competitive pricing signal (Q2); and the category-specific discount elasticity patterns visible in Sections 3.9 and 3.10 motivate the interaction term between category and competitive discount gap in the linear regression (Q3).
+
+---
+
+# 5. Secondary Dataset: Flipkart EDA
+
+```{r load-flipkart}
+ext <- ext_raw
+
+# Parse category and compute numeric prices and discount rate
+ext <- ext %>%
+  mutate(
+    MRP_num       = as.numeric(gsub("[^0-9.]", "", retail_price)),
+    SellPrice_num = as.numeric(gsub("[^0-9.]", "", discounted_price)),
+    # Extract top-level category from the category tree string
+    Category = sapply(
+      strsplit(gsub('^\\["', '', gsub('"\\]$', '', product_category_tree)), " >> "),
+      function(x) trimws(x[1])
+    )
+  ) %>%
+  filter(MRP_num > 0, SellPrice_num > 0, SellPrice_num <= MRP_num) %>%
+  mutate(
+    discount_rate = 1 - SellPrice_num / MRP_num,
+    price_band    = cut(MRP_num, breaks = c(0, 500, 2000, 10000, Inf),
+                        labels = c("Low", "Medium", "High", "Premium"),
+                        include.lowest = TRUE)
+  )
+
+cat("Flipkart records after cleaning:", nrow(ext), "\n")
+cat("Number of categories:", n_distinct(ext$Category), "\n")
+```
+
+## 5.1 Flipkart Discount Rate Distribution
+
+```{r flipkart-discount}
+ggplot(ext %>% filter(!is.na(discount_rate)), aes(x = discount_rate)) +
+  geom_histogram(binwidth = 0.05, fill = "steelblue", color = "white") +
+  scale_x_continuous(labels = percent) +
+  labs(title = "Distribution of Flipkart Discount Rates",
+       subtitle = "Benchmark for comparison with Amazon India discount depth",
+       x = "Discount Rate", y = "Count") +
+  theme_minimal()
+```
+
+## 5.2 Flipkart Price by Category
+
+```{r flipkart-price-category}
+top_fk_cats <- ext %>% count(Category, sort = TRUE) %>% head(10) %>% pull(Category)
+
+ggplot(ext %>% filter(Category %in% top_fk_cats),
+       aes(x = reorder(Category, MRP_num, FUN = median), y = MRP_num)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.7, outlier.alpha = 0.2) +
+  coord_flip() +
+  scale_y_continuous(labels = comma, limits = c(0, quantile(ext$MRP_num, 0.95))) +
+  labs(title = "Flipkart MRP by Category (Top 10 Categories)",
+       subtitle = "Prices in INR (Indian Rupees). Note: Flipkart prices are not converted to USD;\nonly discount rates (unit-free) from this dataset are used in downstream analysis.",
+       x = NULL, y = "Retail Price (INR)") +
+  theme_minimal()
+```
+
+## 5.3 Category-Level Discount Benchmark
+
+The table below shows Flipkart's average discount rate by category. In the modeling sections, these values will be merged with the Amazon data to construct `discount_gap` — the difference between Amazon's discount rate and the corresponding Flipkart category average.
+
+```{r flipkart-benchmark}
+flipkart_benchmark <- ext %>%
+  filter(!is.na(discount_rate)) %>%
+  group_by(Category) %>%
+  filter(n() >= 30) %>%
+  summarise(
+    fk_avg_discount = round(mean(discount_rate, na.rm = TRUE), 3),
+    fk_median_price = round(median(MRP_num, na.rm = TRUE), 0),
+    fk_count        = n()
+  ) %>%
+  arrange(desc(fk_avg_discount))
+
+flipkart_benchmark %>%
+  kable(col.names = c("Flipkart Category", "Avg Discount Rate", "Median MRP (INR)", "Products")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+Flipkart's category-level discount rates show variation similar to what we observed in the Amazon data. The Flipkart benchmark will allow us to contextualize Amazon's discount strategy: not just "is Amazon discounting deeply?" but "is Amazon discounting more or less aggressively than its primary competitor in each category?" This framing is more strategically relevant and forms the basis for the `discount_gap` predictor used in Questions 2 and 3.
+
+## 5.3.1 Key Learnings from the Flipkart EDA
+
+Three findings from the Flipkart EDA are worth noting before we construct the competitive benchmark.
+
+First, Flipkart's overall discount structure closely mirrors Amazon India's: the distribution of discount rates peaks in the 40–60% range, indicating that deep discounting is a platform-wide norm in the Indian e-commerce market rather than a strategy unique to either player. This is strategically significant — it means Amazon cannot easily differentiate on discount depth alone. If both platforms are discounting at comparable levels across most categories, the marginal value of being modestly more aggressive is likely small, and the more meaningful question shifts to whether Amazon is more or less aggressive than Flipkart in each specific category.
+
+Second, there is meaningful variation across Flipkart categories that mirrors the Amazon patterns we observed in Section 3. Fashion and apparel categories (Clothing, Footwear) run at high discount rates on Flipkart, consistent with what we see on Amazon. Electronics-adjacent categories (Cameras & Accessories, Home Entertainment) show lower average discounts on both platforms. This structural similarity across the two competitors supports the validity of the category-level benchmark we construct: the Flipkart discount rates are not idiosyncratic to that platform, but reflect underlying category-level demand and margin dynamics that both platforms are responding to. A category-level benchmark built from Flipkart data is therefore a defensible proxy for the competitive pricing environment Amazon India faces.
+
+Third, the Flipkart dataset is considerably smaller than the Amazon dataset (approximately 20,000 records vs 500,000+), and not all Amazon categories have a direct Flipkart counterpart. The benchmark is most reliable for high-volume categories — Clothing, Footwear, Electronics — and less reliable for niche categories such as Industrial Supplies or Music. We document the category mapping decisions explicitly in Section 5.4 and flag Amazon categories with no Flipkart match, which are excluded from analyses requiring `discount_gap`.
+
+## 5.4 Merging Flipkart Benchmark into Amazon Data
+
+The two datasets share no common product keys, so the merge is done at the **category level**: we map each Amazon `main_category` to the closest Flipkart `Category`, compute an average discount rate for each Flipkart category, and join that benchmark onto the Amazon product-level data. The result is a new column `fk_avg_discount` (Flipkart's category-level average discount) and `discount_gap` (Amazon product discount minus Flipkart category benchmark), which measures whether each Amazon product is priced more or less aggressively than its Flipkart competitive context.
+
+**Mapping decisions:**
+
+- Flipkart `Clothing` covers all apparel. It maps to three Amazon categories — `women's clothing`, `men's clothing`, and `kids' fashion` — all sharing the same Flipkart benchmark discount rate. This is a simplification; Flipkart does not separate by gender, so we use the overall Clothing average as the competitive reference for all three Amazon fashion categories.
+- Flipkart `Footwear` maps to both `women's shoes` and `men's shoes`.
+- Flipkart `Jewellery`, `Watches`, `Eyewear`, `Sunglasses`, and `Bags Wallets & Belts` all map to Amazon `accessories` or `bags & luggage`. For `accessories`, we use the average across Jewellery, Watches, Eyewear, and Sunglasses as the benchmark.
+- Amazon categories with no Flipkart counterpart (`stores`, `music`, `industrial supplies`, `car & motorbike`) receive `NA` for the Flipkart benchmark and are excluded from analyses that require `discount_gap`.
+
+```{r flipkart-merge}
+# Step 1: Define the category mapping from Flipkart to Amazon
+# Each row maps one Flipkart Category to one Amazon main_category
+category_map <- tribble(
+  ~fk_category,                        ~amazon_category,
+  "Clothing",                           "women's clothing",
+  "Clothing",                           "men's clothing",
+  "Clothing",                           "kids' fashion",
+  "Footwear",                           "women's shoes",
+  "Footwear",                           "men's shoes",
+  "Jewellery",                          "accessories",
+  "Watches",                            "accessories",
+  "Eyewear",                            "accessories",
+  "Sunglasses",                         "accessories",
+  "Bags Wallets & Belts",               "bags & luggage",
+  "Beauty and Personal Care",           "beauty & health",
+  "Cameras & Accessories",              "tv, audio & cameras",
+  "Home Entertainment",                 "tv, audio & cameras",
+  "Wearable Smart Devices",             "tv, audio & cameras",
+  "Gaming",                             "tv, audio & cameras",
+  "Home & Kitchen",                     "home & kitchen",
+  "Kitchen & Dining",                   "home & kitchen",
+  "Furniture",                          "home & kitchen",
+  "Home Furnishing",                    "home & kitchen",
+  "Home Decor & Festive Needs",         "home & kitchen",
+  "Household Supplies",                 "home & kitchen",
+  "Home Improvement",                   "home & kitchen",
+  "Health & Personal Care Appliances",  "appliances",
+  "Toys & School Supplies",             "toys & baby products",
+  "Baby Care",                          "toys & baby products",
+  "Sports & Fitness",                   "sports & fitness",
+  "Food & Nutrition",                   "grocery & gourmet foods",
+  "Pet Supplies",                       "pet supplies",
+  "Automation & Robotics",              "industrial supplies",
+  "Tools & Hardware",                   "industrial supplies",
+  "Mobiles & Accessories",              "accessories",
+  "Pens & Stationery",                  "stores",
+  "eBooks",                             "stores"
+)
+
+# Step 2: Compute Flipkart average discount rate per Flipkart category
+fk_discount_by_cat <- ext %>%
+  filter(!is.na(discount_rate), !is.na(Category)) %>%
+  group_by(Category) %>%
+  summarise(
+    fk_avg_discount = mean(discount_rate, na.rm = TRUE),
+    fk_n            = n(),
+    .groups         = "drop"
+  )
+
+# Step 3: Join Flipkart discount rates onto the mapping table
+category_map_with_discount <- category_map %>%
+  left_join(fk_discount_by_cat, by = c("fk_category" = "Category"))
+
+# Step 4: For Amazon categories that map to multiple Flipkart categories
+# (e.g., accessories maps from Jewellery + Watches + Eyewear + Sunglasses + Mobiles),
+# take the weighted average across Flipkart categories
+amazon_fk_benchmark <- category_map_with_discount %>%
+  filter(!is.na(fk_avg_discount)) %>%
+  group_by(amazon_category) %>%
+  summarise(
+    fk_avg_discount = weighted.mean(fk_avg_discount, w = fk_n, na.rm = TRUE),
+    fk_sources      = paste(fk_category, collapse = " + "),
+    .groups         = "drop"
+  )
+
+# Display the final benchmark table before merging
+amazon_fk_benchmark %>%
+  mutate(fk_avg_discount = percent(fk_avg_discount, accuracy = 0.1)) %>%
+  kable(
+    col.names = c("Amazon Category", "Flipkart Benchmark Discount", "Flipkart Source Categories"),
+    caption   = "Flipkart Competitive Benchmark by Amazon Category"
+  ) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+
+# Step 5: Merge benchmark onto Amazon product-level data
+df <- df %>%
+  left_join(amazon_fk_benchmark %>% select(amazon_category, fk_avg_discount),
+            by = c("main_category" = "amazon_category"))
+
+# Step 6: Construct discount_gap
+# Positive = Amazon discounts MORE aggressively than Flipkart benchmark
+# Negative = Amazon discounts LESS aggressively than Flipkart benchmark
+# NA       = no Flipkart benchmark available for that category
+df <- df %>%
+  mutate(
+    discount_gap = case_when(
+      is.na(fk_avg_discount) | is.na(discount_rate) ~ NA_real_,
+      TRUE ~ discount_rate - fk_avg_discount
+    )
+  )
+
+# Summary of merge results
+cat("Products with Flipkart benchmark (discount_gap available):",
+    sum(!is.na(df$discount_gap)), "\n")
+cat("Products without benchmark (NA discount_gap):",
+    sum(is.na(df$discount_gap)), "\n")
+cat("Amazon categories with no Flipkart match:",
+    paste(setdiff(unique(df$main_category),
+                  amazon_fk_benchmark$amazon_category), collapse = ", "), "\n")
+```
+
+```{r discount-gap-distribution}
+# Visualise the discount_gap distribution across products
+ggplot(df %>% filter(!is.na(discount_gap)), aes(x = discount_gap)) +
+  geom_histogram(binwidth = 0.02, fill = "steelblue", color = "white") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "red", size = 1) +
+  scale_x_continuous(labels = percent) +
+  labs(
+    title    = "Distribution of Discount Gap (Amazon vs Flipkart)",
+    subtitle = "Positive = Amazon discounts more aggressively than Flipkart | Red line = parity",
+    x        = "Discount Gap (Amazon discount rate − Flipkart benchmark)",
+    y        = "Number of Products"
+  ) +
+  theme_minimal()
+
+# Category-level summary of discount_gap
+df %>%
+  filter(!is.na(discount_gap)) %>%
+  group_by(main_category) %>%
+  summarise(
+    avg_gap    = mean(discount_gap, na.rm = TRUE),
+    median_gap = median(discount_gap, na.rm = TRUE),
+    n          = n(),
+    .groups    = "drop"
+  ) %>%
+  arrange(desc(avg_gap)) %>%
+  mutate(
+    avg_gap    = percent(avg_gap, accuracy = 0.1),
+    median_gap = percent(median_gap, accuracy = 0.1)
+  ) %>%
+  kable(
+    col.names = c("Amazon Category", "Avg Discount Gap", "Median Discount Gap", "Products"),
+    caption   = "Discount Gap by Category: How Amazon Compares to Flipkart"
+  ) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+The `discount_gap` distribution and category summary reveal whether Amazon is systematically over- or under-discounting relative to Flipkart across its product catalog. Categories with a consistently positive gap are areas where Amazon is more aggressive than necessary; categories with a negative gap may be competitive vulnerabilities. This variable enters the logistic regression (Q2) as a competitive positioning signal and the linear regression (Q3) via the interaction term `main_category × discount_gap`.
+
+---
+
+# 6. Overall EDA Summary and Key Takeaways
+
+Having completed the primary and secondary data analysis, we summarize the main findings that motivate our three marketing questions.
+
+**Scale and composition.** After cleaning, the Amazon dataset contains approximately 500,000+ product records across 20 main categories and over 100 sub-categories. The dataset is not balanced: fashion and accessories categories (Women's Clothing, Accessories, Men's Clothing) dominate in product count, while electronics categories are smaller but attract disproportionately high review volumes.
+
+**Central tendencies.** The average product rating is approximately 3.8 stars with relatively low variance — most products cluster between 3.0 and 4.5. The average discount rate is close to 51%, but this masks wide category-level variation from 23% (Grocery) to 60% (Women's Clothing). Median discount price after currency conversion is around $5–6 USD, reflecting that the bulk of products are low-cost consumer goods.
+
+**Right-skewed engagement.** The number of ratings is severely right-skewed: the median product has fewer than 100 reviews, while the 90th percentile threshold (our "hit" cutoff) is approximately 725 reviews. This concentration means a small fraction of products account for most of the review activity, and understanding what differentiates those products is commercially important.
+
+**Discount depth does not linearly drive engagement.** The near-zero correlation between discount rate and number of ratings (approximately −0.01) is a central finding. Categories with the deepest discounts — fashion and accessories — have among the lowest hit rates. Categories with moderate discounts — electronics and appliances — have the highest hit rates. This means that simply increasing discount depth is not an efficient lever for improving engagement. The relationship is category-specific and non-linear.
+
+**Rating quality matters, but not monotonically.** Products rated 4.0–4.5 stars achieve the highest hit rates (20.5%), outperforming both lower-rated products and perfect-rated products. This suggests a "sweet spot" where credibility and broad appeal are both present.
+
+**Category determines engagement ceiling more than pricing does.** Hit rates range from below 5% (fashion) to above 23% (electronics, toys). No amount of discounting in fashion categories is likely to close this gap, because the gap is driven by category-level factors — purchase frequency, standardization, social sharing — not by pricing decisions.
+
+**Flipkart benchmark.** Flipkart shows a similar discount structure to Amazon, with category-level averages that will allow us to construct the `discount_gap` variable. This variable reframes the pricing analysis from "how deep is Amazon's discount?" to "is Amazon more or less competitive than Flipkart in each category?" — a more strategically actionable question.
+
+These findings directly motivate the three marketing questions developed in the next section.
+
+---
+
+# 7. Three Marketing Questions
+
+The following questions emerge from the EDA findings above. Each question identifies a clear target outcome, the key variables of interest, and the business rationale grounded in what we observed in the data.
+
+## 7.1 Question 1: Segmentation — Which Sub-Categories Have Distinct Pricing Profiles?
+
+**Question:** How should Amazon's 100+ product sub-categories be grouped into strategic segments based on their discount depth, price level, and customer engagement, so that differentiated discount strategies can be developed?
+
+**Target outcome:** None (unsupervised segmentation). The goal is to identify natural clusters.
+
+**Variables of interest:** Average discount rate, hit rate, median price, and average review count — all aggregated at the sub-category level.
+
+**Rationale from EDA:** Our EDA shows that main-category averages mask substantial within-category variation. The average discount rate of 51% is uninformative when Women's Clothing runs at 60% and Grocery at 23%. Moreover, high discount rates in fashion do not translate into high hit rates, while moderate discounts in electronics correlate with the highest engagement. A clustering analysis at the sub-category level (approximately 106 sub-categories with sufficient data) will reveal whether there are identifiable groups — such as "high-engagement, low-discount" (electronics sub-categories), "high-discount, low-engagement" (fashion sub-categories), and a balanced middle group — that should each receive distinct promotional treatment.
+
+**Technique:** K-Means Clustering at the sub-category level, with standardization of variables and elbow method plus silhouette score to determine the optimal number of clusters.
+
+## 7.2 Question 2: Prediction — What Predicts a High-Engagement Product?
+
+**Question:** Can a product's pricing characteristics, quality signals, category membership, and competitive discount position relative to Flipkart predict whether it will become a high-engagement product (top 10% by number of ratings)?
+
+**Target outcome:** `is_hit` (binary; 1 if `no_of_ratings` is in the top 10%, 0 otherwise).
+
+**Variables of interest:** `discount_rate`, `actual_price`, `ratings`, `main_category` (as factor), and `discount_gap` (Amazon's category discount rate minus the matched Flipkart category average discount rate).
+
+**Rationale from EDA:** Our EDA shows that hit products are not simply the highest-rated or most discounted. The correlation between discount rate and engagement is near zero; the hit-rate-by-rating chart shows a non-linear relationship peaking at 4.0–4.5 stars. This suggests that a multivariate model can add value over any single predictor. The inclusion of `discount_gap` is motivated by the competitive context: Amazon does not operate in a vacuum. Whether a product's discount looks attractive depends in part on what Flipkart is offering for the same category. If `discount_gap` is a significant positive predictor of hit status, it supports price competition as a strategy in certain categories. If not, it points Amazon toward non-price levers.
+
+**Technique:** Logistic Regression with an 70/30 train/test split, evaluated using ROC-AUC, confusion matrix, and precision/recall metrics.
+
+## 7.3 Question 3: Pricing Optimization — Does Competitive Discount Advantage Drive Engagement?
+
+**Question:** After controlling for product quality and category, does Amazon's discount aggressiveness relative to Flipkart (`discount_gap`) significantly increase consumer engagement, and does this effect vary by category?
+
+**Target outcome:** `log(no_of_ratings)` (log-transformed to address right skew; pre- and post-transformation distributions will be compared in the Rmd).
+
+**Variables of interest:** `discount_rate`, `actual_price`, `ratings`, `main_category` (as factor), `discount_gap`, and an interaction term between `main_category` and `discount_gap`.
+
+**Rationale from EDA:** The discount elasticity by category chart (Section 3.10) shows that TV/Audio/Cameras exhibits a U-shaped engagement curve while fashion categories are flat — indicating that discount effects are genuinely category-specific. A linear regression with a `main_category × discount_gap` interaction term will test this formally. A significant and positive interaction for electronics but not for fashion would provide direct empirical support for a differentiated promotional strategy: compete aggressively on price in electronics, and redirect promotional resources to non-price levers (search ranking, fulfillment speed, product quality) in fashion.
+
+**Technique:** Linear Regression (OLS) with log-transformed outcome, categorical main effects, and interaction terms. Assumptions including linearity, homoscedasticity, and normality of residuals will be checked and reported.
+
+---
+
+# 8. Summary Statistics
+
+## 8.1 Overall Dataset Summary
+
+```{r overall-summary}
+data.frame(
+  Metric = c("Total Products", "Average Rating", "Median Discount Price (USD)",
+             "Average Discount Rate", "Overall Hit Rate",
+             "Main Categories", "Sub-Categories"),
+  Value = c(
+    comma(nrow(df)),
+    round(mean(df$ratings, na.rm = TRUE), 2),
+    round(median(df$discount_price, na.rm = TRUE), 2),
+    percent(mean(df$discount_rate, na.rm = TRUE), accuracy = 0.1),
+    percent(mean(df$is_hit, na.rm = TRUE), accuracy = 0.1),
+    n_distinct(df$main_category),
+    n_distinct(df$sub_category)
+  )
+) %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+## 8.2 Category-Level Summary
+
+```{r category-summary}
+df %>%
+  group_by(main_category) %>%
+  summarise(
+    Products      = n(),
+    Avg_Rating    = round(mean(ratings, na.rm = TRUE), 2),
+    Avg_Discount  = round(mean(discount_rate, na.rm = TRUE) * 100, 1),
+    Median_Price  = round(median(discount_price, na.rm = TRUE), 2),
+    Hit_Rate      = round(mean(is_hit, na.rm = TRUE) * 100, 1),
+    Avg_Reviews   = round(mean(no_of_ratings, na.rm = TRUE), 0)
+  ) %>%
+  arrange(desc(Products)) %>%
+  kable(col.names = c("Category", "Products", "Avg Rating",
+                      "Avg Discount %", "Median Price (USD)", "Hit Rate %", "Avg Reviews")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed")) %>%
+  scroll_box(height = "400px")
+```
+
+---
+
+# 9. Q1: Segmentation — K-Means Clustering of Sub-Categories
+
+## 9.1 Approach and Rationale
+
+Our EDA revealed that Amazon India's 51% average discount rate masks enormous variation across categories, and that high discount rates in fashion do not translate into high engagement while moderate discounts in electronics correlate with the highest hit rates. A one-size-fits-all discount policy is therefore inefficient. To develop a differentiated strategy, we cluster sub-categories into strategic groups based on four dimensions: average discount rate, hit rate, median price, and average competitive gap relative to Flipkart.
+
+We cluster at the **sub-category level** (approximately 106 sub-categories with 50+ products) rather than the main category level because the 20 main categories are too few for statistically stable clustering, and because meaningful variation in pricing behavior occurs within main categories — for example, within Women's Clothing, some sub-categories may be price-sensitive while others are not.
+
+All four variables are standardized before clustering (z-score scaling) to prevent `avg_reviews`, which has a much larger numeric range, from dominating the distance calculation. The optimal number of clusters K is determined using the elbow method (within-cluster sum of squares) supplemented by the silhouette score as an objective validation check.
+
+**Variables used for clustering:**
+
+| Variable | Description |
+|----------|-------------|
+| avg_discount_rate | Mean discount rate within sub-category |
+| hit_rate | Share of products in top 10% by review count |
+| median_price | Median discounted price (USD) |
+| avg_discount_gap | Mean of (Amazon discount − Flipkart benchmark), using parent main-category benchmark |
+
+Note: Flipkart benchmark is available at the main-category level only. Each sub-category inherits its parent main category's Flipkart reference point, so avg_discount_gap within a main category varies solely due to differences in Amazon's own discount rates across sub-categories. This limitation is acknowledged in Section 12.
+
+## 9.2 Data Preparation for Clustering
+
+```{r q1-data-prep}
+# [TO BE COMPLETED BY TEAMMATE]
+# Steps to implement:
+# 1. Aggregate df to sub-category level: compute avg_discount_rate, hit_rate,
+#    median_price, avg_discount_gap = mean(discount_gap) — discount_gap was constructed in Section 5.4
+# 2. Scale all four variables using scale()
+# 3. Store scaled data as sub_cat_scaled and keep unscaled version for interpretation
+
+```
+
+## 9.3 Determining Optimal K
+
+```{r q1-elbow}
+# [TO BE COMPLETED BY TEAMMATE]
+# Steps to implement:
+# 1. Run kmeans for K = 2 to 10, set.seed(123), nstart = 25
+# 2. Extract total within-cluster SS (tot.withinss) for each K
+# 3. Plot elbow curve: x = K, y = tot.withinss
+# 4. Optionally compute silhouette scores using cluster::silhouette()
+#    and plot average silhouette width by K
+
+```
+
+## 9.4 K-Means Clustering Results
+
+```{r q1-kmeans}
+# [TO BE COMPLETED BY TEAMMATE]
+# Steps to implement:
+# 1. Run final kmeans with chosen K, set.seed(123), nstart = 25
+# 2. Assign cluster labels back to sub-category data frame
+# 3. Compute cluster-level means for each of the four variables (unscaled)
+#    to profile each cluster
+# 4. Note the analytical level design: clustering uses sub-categories, while Q2 and Q3 use main categories due to Flipkart benchmark data being available only at the main-category level. The avg_discount_gap variable in this clustering inherits the main-category Flipkart benchmark, meaning sub-categories within the same main category share the same competitive reference point. Address this explicitly as a limitation.
+
+```
+
+## 9.5 Cluster Visualization
+
+```{r q1-viz}
+# [TO BE COMPLETED BY TEAMMATE]
+# Suggested visualizations:
+# 1. Scatter plot: avg_discount_rate (x) vs hit_rate (y), colored by cluster,
+#    with sub-category names as labels (use ggrepel if available)
+# 2. Bar chart: cluster mean for each of the four variables (faceted or grouped)
+# 3. Optional: list top 5 sub-categories per cluster by product count
+
+```
+
+## 9.6 Insights and Business Implications
+
+*[TO BE COMPLETED BY TEAMMATE — address the following:]*
+
+- What are the distinguishing characteristics of each cluster? Give each cluster a descriptive label (e.g., "High-Engagement Low-Discount", "Discount-Heavy Low-Return").
+- Which clusters represent efficient use of promotional spending, and which represent over-discounting?
+- What specific discount strategy should Amazon apply to each cluster? (e.g., maintain current depth, reduce depth and reallocate budget, invest in non-price levers).
+- Note the analytical level inconsistency: clustering uses sub-categories, while Q2 and Q3 use main categories due to Flipkart data availability. Address this explicitly.
+
+---
+
+# 10. Q2: Classification — Predicting High-Engagement Products
+
+## 10.1 Approach and Rationale
+
+Our EDA showed that no single variable reliably predicts whether a product will become a "hit" (top 10% by review count). Rating quality matters but peaks at 4.0–4.5 stars rather than at 5 stars. Discount rate has near-zero correlation with engagement overall. Category membership sets a ceiling on hit rate that pricing alone cannot overcome. This motivates a multivariate classification model that combines pricing signals, quality signals, category membership, and competitive positioning relative to Flipkart.
+
+The key addition to this model is `discount_gap`: each product's discount rate minus the Flipkart category-average discount rate for its matched main category. This variable reframes the question from "how deep is Amazon's discount?" to "is Amazon's discount more attractive than what Flipkart offers in the same category?" — a strategically more meaningful question. If `discount_gap` is a significant positive predictor of hit status, it supports price competition as a strategy; if not, it directs Amazon toward non-price levers such as product quality, search placement, and fulfillment experience.
+
+**Target variable:** `is_hit` (binary; 1 if `no_of_ratings` >= 90th percentile, 0 otherwise)
+
+**Predictors:**
+
+| Variable | Type | Source |
+|----------|------|--------|
+| discount_rate | Numeric | Amazon primary data |
+| actual_price | Numeric | Amazon primary data |
+| ratings | Numeric | Amazon primary data |
+| main_category | Factor | Amazon primary data |
+| discount_gap | Numeric | Computed: Amazon discount rate − Flipkart category average |
+| title_word_len | Numeric | Derived from product title (Section 3.11) |
+| title_sentiment_net | Numeric | Derived from product title (Section 3.11) |
+
+The two title-derived features (`title_word_len` and `title_sentiment_net`) deserve specific justification. As established in Section 3.11, their individual correlations with engagement are modest, meaning they do not dominate the model. Their inclusion is motivated by a practical consideration: unlike `ratings` or `no_of_ratings`, title features are available from day one for any new product listing, before any reviews have accumulated. This makes them particularly valuable as early signals for scoring new products — a seller or category manager can evaluate a product's hit potential at launch based on its title characteristics, price tier, and category, without waiting for the review cycle to begin. The EDA also showed that Premium Cue products have higher hit rates than Value Cue products, indicating that title positioning carries information about market positioning that extends beyond price alone. Both features are retained in the model with the understanding that their odds ratios should be interpreted as marginal effects conditional on all other predictors, and their practical value lies in new product scoring rather than in improving aggregate model accuracy.
+
+**Note on analytical design:** `discount_gap` is a mixed-level variable — the dependent variable and most predictors are at the product level, but the Flipkart benchmark underlying `discount_gap` is at the category level, meaning all products within the same main category share a single Flipkart reference value. This is defensible on business grounds (a competitor's pricing strategy is inherently a category-level decision) but constitutes a design limitation that should be acknowledged in the results discussion.
+
+## 10.2 Constructing discount_gap
+
+```{r q2-discount-gap}
+
+# Steps to implement:
+# 1. From the Flipkart benchmark table (computed in Section 5.3),
+#    extract fk_avg_discount by Category
+# 2. Create a category mapping between Flipkart Category names and
+#    Amazon main_category names
+# 3. Merge fk_avg_discount into df by main_category
+# 4. Compute: discount_gap = discount_rate - fk_avg_discount
+# 5. Summarize discount_gap distribution and show a histogram
+# 6. Merge title features into df (title_word_len, title_sentiment_net are in text_features from Section 3.11)
+
+# Steps 1–5 were completed in Section 5.4 (Merging Flipkart Benchmark into Amazon Data).
+cat("Products with discount_gap:", sum(!is.na(df$discount_gap)), "\n")
+# discount_gap covers 322,112 out of 331,194 products (97.3%).
+
+cat("Products without discount_gap (no Flipkart match):", sum(is.na(df$discount_gap)), "\n")
+# The 9,082 missing products belong to categories with no Flipkart match.
+
+summary(df$discount_gap)
+
+ggplot(df %>% filter(!is.na(discount_gap)), aes(x = discount_gap)) +
+  geom_histogram(binwidth = 0.02, fill = "steelblue", color = "white") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "red", size = 1) +
+  scale_x_continuous(labels = percent) +
+  labs(
+    title    = "Distribution of Discount Gap (Amazon vs Flipkart)",
+    subtitle = "Positive = Amazon discounts more aggressively than Flipkart | Red line = parity",
+    x        = "Discount Gap (Amazon discount rate − Flipkart benchmark)",
+    y        = "Number of Products"
+  ) +
+  theme_minimal()
+# The distribution of discount_gap is centered around +14%, indicating that Amazon India discounts more aggressively than Flipkart on average. However, the wide spread shows that competitive positioning varies substantially across categories.
+
+
+# Step 6 Merge title features into df
+if ("title_word_len" %in% colnames(df)) df <- df %>% select(-title_word_len)
+if ("title_sentiment_net" %in% colnames(df)) df <- df %>% select(-title_sentiment_net)
+
+title_features_small <- text_features %>%
+  select(link, title_word_len, title_sentiment_net) %>%
+  distinct(link, .keep_all = TRUE)
+
+df <- df %>%
+  left_join(title_features_small, by = "link")
+
+df$title_word_len[is.na(df$title_word_len)]<-0
+df$title_sentiment_net[is.na(df$title_sentiment_net)]<-0
+
+nrow(df)
+sum(!is.na(df$title_word_len))
+sum(is.na(df$title_word_len))
+summary(df$title_word_len)
+summary(df$title_sentiment_net)
+
+```
+
+## 10.3 Model Data and Train/Test Split
+
+```{r q2-data-split}
+# Steps to implement:
+# 1. Filter to rows with complete cases for all predictors
+# 2. Ensure main_category is a factor with levels present in both train and test
+# 3. Modeling with training, validation, testing data (80/20/20)
+# 4. Report hit rate in train and test sets to confirm balance
+# 1. Filter to rows with complete cases for all predictors
+q2_data<-df %>%
+  filter(!is.na(is_hit),
+         !is.na(ratings),
+         !is.na(actual_price),
+         !is.na(discount_gap),
+         !is.na(title_word_len),
+         !is.na(title_sentiment_net),
+         !is.na(main_category)) %>%
+  group_by(main_category) %>%
+  filter(n()>=100) %>%
+  ungroup() %>%
+  select(is_hit,ratings,actual_price,
+         main_category,discount_gap,title_word_len,title_sentiment_net)
+# 2. Ensure main_category is a factor with levels present in both train and test
+# R uses alphabetical ordering for factor levels by default,
+# so "accessories" is the reference category (largest category with about 60K products
+# and a mid-range hit rate, making it a stable and interpretable baseline)
+q2_data$main_category<-as.factor(q2_data$main_category)
+nrow(q2_data)
+table(q2_data$is_hit)
+# 3. Modeling with training, validation, testing data
+set.seed(123)
+samples<-sample(seq(1,3),size=nrow(q2_data),replace=TRUE,
+                prob=c(0.8,0.2,0.2))
+train<-q2_data[samples==1,]
+validate<-q2_data[samples==2,]
+test<-q2_data[samples==3,]
+train$main_category<-droplevels(train$main_category)
+test$main_category<-factor(test$main_category,levels=levels(train$main_category))
+# 4. Report hit rate in train and test sets to confirm balance
+nrow(train)
+nrow(test)
+mean(train$is_hit)
+mean(test$is_hit)
+# Hit rates are balanced at about 10.1% in train and test sets, confirming the random split preserved the class distribution.
+```
+
+## 10.4 Logistic Regression Model
+
+```{r q2-model}
+#run logistic regression
+mylogit<-glm(is_hit~actual_price+ratings+
+               main_category+discount_gap+
+               title_word_len+title_sentiment_net,
+             train,family=binomial)
+summary(mylogit)
+#pseudo R-squared
+nullogit<-glm(is_hit~1,train,family=binomial)
+a<-logLik(mylogit)
+b<-logLik(nullogit)
+pseudoRsquare<-1-(a/b)
+pseudoRsquare
+#Odds ratios
+exp(coef(mylogit))
+#odds ratio table with 95% CI
+odds_table<-tidy(mylogit,exponentiate=TRUE,conf.int=TRUE)
+odds_table
+#forest plot of odds ratios
+odds_plot<-odds_table %>%
+  filter(term!="(Intercept)") %>%
+  ggplot(aes(x=reorder(term,estimate),y=estimate))+
+  geom_point(size=3)+
+  geom_errorbar(aes(ymin=conf.low,ymax=conf.high),width=0.2)+
+  geom_hline(yintercept=1,linetype="dashed",color="red")+
+  coord_flip()+
+  labs(title="Odds Ratios with 95% CI",
+       x=NULL,y="Odds Ratio")+
+  theme_minimal()
+odds_plot
+```
+
+## 10.5 Model Evaluation
+
+```{r q2-evaluation}
+
+# 1. Predict probabilities on test set
+test$prob<-predict(mylogit,test,type="response")
+summary(test$prob)
+
+# 2. Classify using 0.5 threshold (standard approach)
+test$pred_hit<-ifelse(test$prob>=.50,1,0)
+table(test$is_hit,test$pred_hit)
+table(test$is_hit)
+table(test$pred_hit)
+
+# 3. Confusion matrix at 0.5 threshold
+test$is_hit<-as.factor(test$is_hit)
+test$pred_hit<-as.factor(test$pred_hit)
+conf_matrix<-confusionMatrix(test$pred_hit,
+                             test$is_hit,positive="1")
+conf_matrix
+
+# Note: with ~10% hit rate, 0.5 threshold may predict very few hits
+# because predicted probabilities rarely exceed 0.5 in imbalanced data.
+# Accuracy looks high (about 90%) but is misleading. It simply reflects
+# the baseline rate of non-hits.
+
+# 4. Find optimal threshold using Youden's J on training set
+train$prob<-predict(mylogit,train,type="response")
+pred_obj_train<-prediction(train$prob,train$is_hit)
+perf_train<-performance(pred_obj_train,measure="tpr",x.measure="fpr")
+tpr<-perf_train@y.values[[1]]
+fpr<-perf_train@x.values[[1]]
+thr<-perf_train@alpha.values[[1]]
+youden<-tpr-fpr
+best_thresh<-thr[which.max(youden)]
+best_thresh
+
+# 5. Re-classify test set using optimal threshold
+test$is_hit<-as.numeric(as.character(test$is_hit))
+test$pred_hit_opt<-ifelse(test$prob>=best_thresh,1,0)
+table(test$is_hit,test$pred_hit_opt)
+
+test$is_hit<-as.factor(test$is_hit)
+test$pred_hit_opt<-as.factor(test$pred_hit_opt)
+conf_matrix_opt<-confusionMatrix(test$pred_hit_opt,
+                                  test$is_hit,positive="1")
+conf_matrix_opt
+
+# F1 score at optimal threshold
+precision<-conf_matrix_opt$byClass["Pos Pred Value"]
+recall<-conf_matrix_opt$byClass["Sensitivity"]
+f1<-2*precision*recall/(precision+recall)
+f1
+
+# 6. Plot ROC curve on test set and report AUC
+test$is_hit<-as.numeric(as.character(test$is_hit))
+prediction_obj<-prediction(test$prob,test$is_hit)
+perf<-performance(prediction_obj,measure="tpr",x.measure="fpr")
+plot(perf,main="ROC Curve for Hit Product",col="blue",lwd=3)
+abline(a=0,b=1,lwd=2,lty=2,col="red")
+points(fpr[which.max(youden)],tpr[which.max(youden)],
+       col="red",pch=19,cex=2)
+legend("bottomright",legend=paste("Optimal threshold =",round(best_thresh,3)),
+       col="red",pch=19)
+
+#Create AUC measure
+auc_perf<-performance(prediction_obj,measure="auc")
+auc<-as.numeric(auc_perf@y.values[[1]])
+auc
+
+# 7. Calculate gain and lift
+mydata_gain<-test
+mydata_gain<-mydata_gain[order(-mydata_gain$prob),]
+n<-nrow(mydata_gain)
+overall_rate<-sum(mydata_gain$is_hit)/n
+mydata_gain$cum_customers<-1:n
+mydata_gain$cum_pct<-mydata_gain$cum_customers/n
+mydata_gain$cum_hits<-cumsum(mydata_gain$is_hit)
+total_hits<-sum(mydata_gain$is_hit)
+mydata_gain$gain<-mydata_gain$cum_hits/total_hits
+mydata_gain$lift<-(mydata_gain$cum_hits)/
+  (mydata_gain$cum_customers*overall_rate)
+plot(mydata_gain$cum_pct,mydata_gain$gain,type="l",
+     lwd=3,col="blue",
+     xlab="Fraction of Products Targeted",
+     ylab="Cumulative Gain",
+     main="Cumulative Gain Curve")
+abline(0,1,lty=2)
+
+#lift chart
+plot(mydata_gain$cum_pct,mydata_gain$lift,type="l",
+     lwd=3,col="darkgreen",
+     xlab="Fraction of Products Targeted",
+     ylab="Lift",
+     main="Lift Chart")
+abline(h=1,lty=2,col="red")
+
+# 8. Lift at 20% and 40%
+lift_20<-mydata_gain %>% filter(cum_pct>=0.20) %>% slice(1) %>% pull(lift)
+lift_20
+lift_40<-mydata_gain %>% filter(cum_pct>=0.40) %>% slice(1) %>% pull(lift)
+lift_40
+
+
+
+```
+
+## 10.6 Insights and Business Implications
+
+- **Which predictors have statistically meaningful odds ratios (CI not crossing 1)? What is the direction and magnitude of each effect?**
+
+Almost all predictors have odds ratios with 95% confidence intervals that do not cross 1, indicating statistically meaningful effects. The only exception is women's shoes (OR = 1.08, p = 0.528), whose CI crosses 1, meaning it is not significantly different from the reference category (accessories).
+
+Direction and magnitude of each effect:
+
+1) Positive effects (OR > 1, increase hit odds relative to accessories):
+tv, audio & cameras: OR = 7.84 (+684%)
+toys & baby products: OR = 7.13 (+613%)
+beauty & health: OR = 6.26 (+526%)
+stores: OR = 4.85 (+385%)
+grocery & gourmet foods: OR = 4.30 (+330%)
+home & kitchen: OR = 4.16 (+316%)
+appliances: OR = 3.91 (+291%)
+pet supplies: OR = 2.70 (+170%)
+sports & fitness: OR = 1.98 (+98%)
+ratings: OR = 1.77 (+77% per one-star increase)
+women's clothing: OR = 1.62 (+62%)
+industrial supplies: OR = 1.46 (+46%)
+kids' fashion: OR = 1.36 (+36%)
+actual_price: OR = 1.002 (+0.2% per dollar)
+
+2) Not significant:
+women's shoes: OR = 1.08 (CI crosses 1, p = 0.528)
+
+3) Negative effects (OR < 1, decrease hit odds):
+men's shoes: OR = 0.90 (−10%)
+discount_gap: OR = 0.83 (−17% per full unit; ~2% per realistic 10pp change)
+title_word_len: OR = 0.98 (−2% per additional word)
+title_sentiment_net: OR = 0.96 (−4% per sentiment point)
+men's clothing: OR = 0.52 (−48%)
+
+main_category is the dominant driver of hit status, with ORs ranging from 0.52 (men's clothing) to 7.84 (tv, audio & cameras). Among numeric predictors, ratings has the strongest effect (OR = 1.77), while actual_price, discount_gap, and title features are statistically significant but have smaller practical impact.
+
+- **Is `discount_gap` a significant predictor? What does this imply for Amazon's price competition strategy against Flipkart?**
+
+The model shows that discount_gap is statistically significant. The odds ratio for discount_gap is 0.83, and the p-value is 8.60e-07. The direction is negative. This means products with a larger Amazon discount advantage over Flipkart are less likely to become hits.
+
+In practice, a 10 percentage point increase in discount_gap is linked to about a 2% drop in the odds of being a hit product. So, discounting more aggressively than Flipkart does not help products gain more customer engagement in this data
+
+This result does not mean price cuts push customers away. A more likely explanation is a selection effect. Some products need big discounts to stay competitive in the first place. Those products may be lower quality or less unique. They may struggle to get engagement even if the price looks good. For example, a no-name Bluetooth speaker that Amazon discounts 30 percentage points more than Flipkart might be relying on price because it lacks strong features or brand trust.
+
+The strategy takeaway:
+Aggressive price competition with Flipkart does not look like a good way to drive engagement. Amazon should not assume that undercutting Flipkart will automatically create hit products. Amazon should focus more on non-price levers, including product quality, listing optimization, search ranking, and fulfillment experience. This focus is especially important in categories where discount_gap is already large.
+
+In Section 11 (Q3), we will further investigate whether this effect varies across categories using an interaction term.
+
+- **How does model performance (AUC, precision, recall) translate into practical value for Amazon? (e.g., if AUC = 0.7, what does that mean for surfacing new products before they accumulate reviews?)**
+
+The model achieves an AUC of 0.751, meaning it correctly ranks a random hit product above a random non-hit product 75.1% of the time.
+
+At the standard 0.5 threshold, the model is essentially useless for identifying hits. It predicts only 6 products as hits out of 53,392 in the test set, with sensitivity of nearly 0%. This happens because predicted probabilities rarely exceed 0.5 when the base hit rate is only 10%. The 89.8% accuracy is misleading, it simply reflects the baseline rate of non-hits (about 90%).
+
+Using the Youden's J optimal threshold of 0.131, the model achieves substantially better results: sensitivity = 66.9%, specificity = 74.1%, precision = 22.6%, and F1 = 0.34. The tradeoff is that roughly 1 out of every 5 products flagged as potential hits will actually be a hit, but this is far more useful than missing nearly all hits entirely.
+
+The gain/lift analysis provides the clearest practical value. If Amazon targets the top 20% of products ranked by predicted hit probability, the model captures 2.58 times more hits than random selection. At the top 40%, lift is still 1.83. This means Amazon could use this model to prioritize products for promotional placement and featured recommendations. Amazon can expect roughly 2.5 times more potential hits than random selection by focusing on the top 20% of ranked products.
+
+
+- **What are the key limitations of this model?**
+
+First, all results are associative, not causal. High ratings predict hit status, but artificially inflating ratings would not necessarily produce the same effect. The negative discount_gap effect reflects a selection pattern, not a causal mechanism.
+
+Second, the Pseudo R-squared of 0.111 indicates that 89% of the variation in hit status remains unexplained. Important factors not captured in our dataset, such as advertising spend, search ranking position, fulfillment speed, Prime eligibility, and seasonal timing, likely account for much of this unexplained variation.
+
+Third, discount_gap is a mixed-level variable: it uses a category-level Flipkart benchmark, meaning all products within the same main_category share the same competitive reference point. Product-level competitive data would enable more precise estimates.
+
+Fourth, the title features (title_word_len, title_sentiment_net) have minimal practical impact in the current model, likely because they are simple proxies for listing quality. 
+
+Fifth, the model was trained on a cross-sectional snapshot. Product lifecycle effects, seasonal patterns, and time-varying competitive dynamics cannot be captured without longitudinal data.
+
+---
+
+# 11. Q3: Pricing Optimization — Does Competitive Discount Advantage Drive Engagement?
+
+## 11.1 Approach and Rationale
+
+Q2 identifies which product characteristics predict hit status in a binary framework. Q3 goes further by modeling the continuous outcome — log-transformed number of ratings — as a function of the same predictors, with the addition of a `main_category × discount_gap` interaction term. This interaction is motivated by the discount elasticity chart in Section 3.10, which showed that TV/Audio/Cameras has a U-shaped engagement curve while fashion categories are relatively flat. The interaction term tests formally whether the effect of Amazon's competitive discount positioning relative to Flipkart differs across categories.
+
+A log transformation of `no_of_ratings` is required because the raw variable is severely right-skewed (most products have few reviews; a small number have tens of thousands). The log transformation stabilizes variance and makes the linear model assumptions more defensible.
+
+**Target variable:** `log(no_of_ratings)` (natural log; products with 0 ratings excluded)
+
+**Predictors:**
+
+| Variable | Type | Rationale |
+|----------|------|-----------|
+| actual_price | Numeric | Price level control |
+| ratings | Numeric | Quality signal |
+| main_category | Factor | Category fixed effects |
+| discount_gap | Numeric | Competitive positioning vs Flipkart |
+| main_category × discount_gap | Interaction | Tests whether discount gap effect is category-specific |
+
+Note: `discount_rate` is excluded from this model for the same reason identified in Q2 (Section 10). Because `discount_gap = discount_rate − fk_avg_discount` and `fk_avg_discount` is a fixed constant within each `main_category`, including both `discount_rate` and `discount_gap` alongside `main_category` creates perfect collinearity. Keeping `discount_gap` alone is mathematically equivalent and has clearer business interpretation.
+
+**Note on analytical level:** Same mixed-level limitation as Q2 applies — `discount_gap` uses a category-level Flipkart benchmark. This should be restated in the methodology discussion.
+
+## 11.2 Log Transformation of Outcome Variable
+
+```{r q3-log-transform}
+q3_data <- df %>%
+  filter(no_of_ratings > 0,
+         !is.na(ratings),
+         !is.na(actual_price),
+         !is.na(discount_gap),
+         !is.na(main_category)) %>%
+  group_by(main_category) %>%
+  filter(n() >= 100) %>%
+  ungroup() %>%
+  mutate(log_ratings = log(no_of_ratings),
+         main_category = factor(main_category))
+
+p_raw <- ggplot(q3_data, aes(x = no_of_ratings)) +
+  geom_histogram(bins = 50, fill = "steelblue", color = "white") +
+  scale_x_continuous(labels = comma) +
+  labs(title = "Raw: no_of_ratings",
+       subtitle = "Severely right-skewed — violates OLS normality assumption",
+       x = "Number of Ratings", y = "Count") +
+  theme_minimal()
+
+p_log <- ggplot(q3_data, aes(x = log_ratings)) +
+  geom_histogram(bins = 50, fill = "coral", color = "white") +
+  labs(title = "Log-Transformed: log(no_of_ratings)",
+       subtitle = "Approximately normal — suitable for OLS",
+       x = "log(Number of Ratings)", y = "Count") +
+  theme_minimal()
+
+grid.arrange(p_raw, p_log, ncol = 2)
+
+cat("Q3 modeling dataset:", nrow(q3_data), "products\n")
+cat("Main categories:", n_distinct(q3_data$main_category), "\n")
+cat("log_ratings — Min:", round(min(q3_data$log_ratings), 2),
+    "| Max:", round(max(q3_data$log_ratings), 2),
+    "| Mean:", round(mean(q3_data$log_ratings), 2),
+    "| SD:", round(sd(q3_data$log_ratings), 2), "\n")
+
+```
+
+## 11.3 Linear Regression Model
+
+```{r q3-model, fig.height=8}
+# discount_rate excluded: collinear with discount_gap + main_category
+# (discount_gap = discount_rate - fk_avg_discount, where fk_avg_discount
+# is constant within each main_category — see Section 10 note)
+
+q3_model <- lm(log_ratings ~ actual_price + ratings + main_category +
+                              discount_gap + main_category:discount_gap,
+               data = q3_data)
+
+summary(q3_model)
+
+cat("\nR-squared:", round(summary(q3_model)$r.squared, 4), "\n")
+cat("Adjusted R-squared:", round(summary(q3_model)$adj.r.squared, 4), "\n")
+
+q3_coefs <- tidy(q3_model, conf.int = TRUE)
+q3_coefs %>%
+  mutate(across(where(is.numeric), ~round(., 4))) %>%
+  kable(caption = "Q3 Linear Regression: Full Coefficient Table") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed")) %>%
+  scroll_box(height = "400px")
+
+# Interaction terms — the central Q3 result
+interaction_coefs <- q3_coefs %>%
+  filter(str_detect(term, ":discount_gap")) %>%
+  mutate(
+    category = str_remove(term, "main_category") %>% str_remove(":discount_gap"),
+    sig = ifelse(p.value < 0.05, "p < 0.05", "Not significant")
+  ) %>%
+  arrange(desc(estimate))
+
+main_gap_coef <- q3_coefs %>% filter(term == "discount_gap") %>% pull(estimate)
+
+interaction_coefs %>%
+  select(category, estimate, std.error, p.value, conf.low, conf.high, sig) %>%
+  mutate(across(where(is.numeric), ~round(., 4))) %>%
+  kable(caption = "Interaction Coefficients: main_category × discount_gap") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+
+cat("\nBaseline discount_gap effect (accessories):", round(main_gap_coef, 4), "\n")
+
+ggplot(interaction_coefs,
+       aes(x = reorder(category, estimate), y = estimate, color = sig)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.3) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  coord_flip() +
+  scale_color_manual(values = c("p < 0.05" = "steelblue", "Not significant" = "grey60")) +
+  labs(title = "Category × Discount Gap Interaction Effects",
+       subtitle = "Relative to reference category (accessories) | Red line = no differential effect",
+       x = NULL, y = "Interaction Coefficient",
+       color = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+```
+
+## 11.3.1 Strategic Pricing Quadrant
+
+The interaction coefficients tell us *whether* competitive pricing lifts engagement in each category; the average `discount_gap` tells us *how aggressively* Amazon is already pricing relative to Flipkart. Combining these two dimensions into a 2×2 matrix classifies every category into one of four strategic positions.
+
+Since Amazon India discounts more aggressively than Flipkart across all 16 categories (all average gaps are positive, ranging from +3% to +26%), the natural zero boundary does not produce a meaningful split. We therefore divide at the median discount gap to distinguish categories with a *strong* competitive advantage (above median) from those with a *moderate* competitive advantage (below median). The zero-parity line is shown for reference.
+
+```{r q3-quadrant, fig.height=8, fig.width=10}
+cat_position <- q3_data %>%
+  group_by(main_category) %>%
+  summarise(avg_discount_gap = mean(discount_gap, na.rm = TRUE),
+            n_products = n(), .groups = "drop")
+
+main_eff <- q3_coefs %>% filter(term == "discount_gap") %>% pull(estimate)
+
+total_eff_df <- bind_rows(
+  tibble(category = "accessories", total_effect = main_eff),
+  interaction_coefs %>%
+    mutate(total_effect = main_eff + estimate) %>%
+    select(category, total_effect)
+)
+
+quadrant_df <- cat_position %>%
+  left_join(total_eff_df, by = c("main_category" = "category")) %>%
+  filter(!is.na(total_effect))
+
+gap_mid <- median(quadrant_df$avg_discount_gap)
+
+quadrant_df <- quadrant_df %>%
+  mutate(
+    quadrant = case_when(
+      avg_discount_gap >= gap_mid & total_effect > 0 ~ "Winning on Price",
+      avg_discount_gap <  gap_mid & total_effect > 0 ~ "Untapped Opportunity",
+      avg_discount_gap >= gap_mid & total_effect <= 0 ~ "Wasted Spend",
+      avg_discount_gap <  gap_mid & total_effect <= 0 ~ "Non-Price Play"
+    ),
+    pct_10pp = round((exp(total_effect * 0.10) - 1) * 100, 1)
+  )
+
+p_quad <- ggplot(quadrant_df,
+       aes(x = avg_discount_gap, y = total_effect,
+           color = quadrant, size = n_products)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red", size = 0.8) +
+  geom_vline(xintercept = gap_mid, linetype = "dashed", color = "grey50", size = 0.8) +
+  geom_vline(xintercept = 0, linetype = "dotted", color = "grey80", size = 0.5) +
+  geom_point(alpha = 0.8) +
+  scale_x_continuous(labels = percent) +
+  scale_size_continuous(range = c(3, 14), labels = comma) +
+  scale_color_manual(values = c(
+    "Winning on Price" = "#27ae60",
+    "Untapped Opportunity" = "#2980b9",
+    "Wasted Spend" = "#e74c3c",
+    "Non-Price Play" = "#f39c12"
+  )) +
+  annotate("text", x = gap_mid + (max(quadrant_df$avg_discount_gap) - gap_mid) * 0.7,
+           y = max(quadrant_df$total_effect) * 0.85,
+           label = "WINNING\nON PRICE", color = "#27ae60", fontface = "bold", size = 3.5, alpha = 0.5) +
+  annotate("text", x = gap_mid - (gap_mid - min(quadrant_df$avg_discount_gap)) * 0.7,
+           y = max(quadrant_df$total_effect) * 0.85,
+           label = "UNTAPPED\nOPPORTUNITY", color = "#2980b9", fontface = "bold", size = 3.5, alpha = 0.5) +
+  annotate("text", x = gap_mid + (max(quadrant_df$avg_discount_gap) - gap_mid) * 0.7,
+           y = min(quadrant_df$total_effect) * 0.85,
+           label = "WASTED\nSPEND", color = "#e74c3c", fontface = "bold", size = 3.5, alpha = 0.5) +
+  annotate("text", x = gap_mid - (gap_mid - min(quadrant_df$avg_discount_gap)) * 0.7,
+           y = min(quadrant_df$total_effect) * 0.85,
+           label = "NON-PRICE\nPLAY", color = "#f39c12", fontface = "bold", size = 3.5, alpha = 0.5) +
+  labs(title = "Strategic Pricing Quadrant: Amazon vs Flipkart",
+       subtitle = "X = Amazon's avg discount advantage | Y = engagement lift from competitive pricing\nVertical grey dashed = median gap | Dotted = zero (parity with Flipkart)",
+       x = "Average Discount Gap (Amazon − Flipkart)",
+       y = "Total Effect on log(Ratings)",
+       color = "Strategy", size = "Products") +
+  theme_minimal() +
+  theme(legend.position = "right")
+
+if (requireNamespace("ggrepel", quietly = TRUE)) {
+  p_quad <- p_quad + ggrepel::geom_text_repel(
+    aes(label = main_category), size = 3, max.overlaps = 20, show.legend = FALSE)
+} else {
+  p_quad <- p_quad + geom_text(
+    aes(label = main_category), size = 3, vjust = -1.5,
+    show.legend = FALSE, check_overlap = TRUE)
+}
+print(p_quad)
+
+strategy_map <- tribble(
+  ~quadrant, ~recommendation,
+  "Winning on Price",      "Maintain competitive pricing; protect share vs Flipkart",
+  "Untapped Opportunity",  "Test deeper discounts to capture price-sensitive shoppers",
+  "Wasted Spend",          "Reduce discount depth; redirect to non-price levers",
+  "Non-Price Play",        "Focus on search, Prime delivery, quality, brand trust"
+)
+
+quadrant_df %>%
+  left_join(strategy_map, by = "quadrant") %>%
+  arrange(quadrant, desc(total_effect)) %>%
+  mutate(avg_discount_gap = percent(avg_discount_gap, accuracy = 0.1),
+         total_effect = round(total_effect, 3),
+         pct_10pp = paste0(pct_10pp, "%")) %>%
+  select(quadrant, main_category, avg_discount_gap, total_effect, pct_10pp, n_products, recommendation) %>%
+  kable(col.names = c("Quadrant", "Category", "Avg Gap", "Total Effect",
+                      "Engagement/10pp", "Products", "Recommendation"),
+        caption = "Strategic Pricing Matrix: Category-Level Recommendations") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+The four quadrants map directly to actionable strategy:
+
+| Quadrant | Amazon's Position | Engagement Response | Action |
+|----------|------------------|--------------------|---------| 
+| **Winning on Price** (green) | Strong discount advantage | Competitive pricing drives engagement | Maintain current pricing |
+| **Untapped Opportunity** (blue) | Moderate discount advantage | Competitive pricing would help | Test deeper discounts |
+| **Wasted Spend** (red) | Strong discount advantage | Competitive pricing hurts engagement | Cut discount depth; invest in non-price levers |
+| **Non-Price Play** (orange) | Moderate discount advantage | Pricing doesn't move engagement | Focus on search, Prime, quality, brand |
+
+## 11.4 Model Diagnostics
+
+```{r q3-diagnostics, fig.height=8}
+par(mfrow = c(2, 2))
+plot(q3_model)
+par(mfrow = c(1, 1))
+
+```
+
+With a dataset of this scale (300,000+ observations), OLS coefficient estimates and p-values remain reliable under moderate departures from normality due to the Central Limit Theorem. The log transformation addresses the severe right skew of the raw review count, substantially improving both the normality and homoscedasticity of residuals. Some heteroscedasticity may persist — review counts are inherently more variable for certain product types — which is a known limitation of modeling count-derived outcomes with OLS rather than a count regression model. The diagnostic plots above should be reviewed for systematic non-linear patterns (Residuals vs Fitted), heavy tails (Q-Q plot), non-constant variance (Scale-Location), and influential outliers (Residuals vs Leverage).
+
+## 11.5 Insights and Business Implications
+
+The central contribution of Q3 is testing whether the effect of competitive discount positioning (`discount_gap`) on engagement varies by category. Q2 established that the overall association between `discount_gap` and hit probability is small and negative (OR = 0.83). Q3 extends this by modeling the continuous outcome — log(number of ratings) — with a `main_category × discount_gap` interaction term, and reveals that the Q2 finding masks substantial heterogeneity across categories.
+
+**Main effect of `discount_gap`.**
+
+The main effect of `discount_gap` is positive and highly significant (coefficient = 0.826, p < 2e-16). This coefficient represents the effect for the reference category (accessories). Since the outcome is log-transformed, the practical interpretation is: a 10 percentage point increase in Amazon's discount advantage over Flipkart is associated with approximately 8.6% more customer ratings for accessories, holding all else constant.
+
+This positive direction appears to contradict Q2's overall negative finding (OR = 0.83), but the contradiction is resolved by the interaction terms below. The main effect captures only the accessories category. When the negative interaction effects for other categories are factored in, the weighted average across all categories is close to zero or slightly negative — consistent with Q2's pooled estimate. Q3's interaction model reveals the heterogeneity that Q2's single coefficient obscured.
+
+**Category-specific interaction effects — the key finding.**
+
+All 12 statistically significant interaction terms are negative, and no category shows a significantly positive interaction relative to accessories. This means every other category has a weaker — or outright reversed — discount_gap effect compared to accessories. The results divide into two strategic groups based on the total effect (main effect + interaction) for each category:
+
+1. *Categories where competitive pricing increases engagement* (positive total effect):
+
+| Category | Total Effect | Approx. % Change per 10pp | Interaction Significance |
+|----------|-------------|--------------------------|-------------------------|
+| Industrial supplies | +0.956 | +10.0% | Not significant (p = 0.536) |
+| Accessories (reference) | +0.826 | +8.6% | — |
+| Women's clothing | +0.720 | +7.5% | Not significant (p = 0.108) |
+| Kids' fashion | +0.673 | +7.0% | Not significant (p = 0.320) |
+| Men's clothing | +0.549 | +5.6% | Significant (p < 0.001) |
+| Men's shoes | +0.196 | +2.0% | Significant (p < 0.001) |
+| Sports & fitness | +0.178 | +1.8% | Significant (p < 0.001) |
+
+In these categories — predominantly fashion and accessories — undercutting Flipkart on price is associated with meaningfully higher engagement. This is consistent with the competitive landscape described in Section 1.3: Flipkart is strongest in fashion, and these are segments where consumers actively comparison-shop between platforms. A 10pp pricing advantage over Flipkart in accessories yields roughly 8.6% more reviews, a commercially significant lift.
+
+2. *Categories where competitive pricing decreases engagement* (negative total effect):
+
+| Category | Total Effect | Approx. % Change per 10pp | Interaction Significance |
+|----------|-------------|--------------------------|-------------------------|
+| TV, audio & cameras | −0.200 | −2.0% | Significant (p < 0.001) |
+| Stores | −0.775 | −7.5% | Significant (p < 0.001) |
+| Women's shoes | −1.03 | −9.8% | Significant (p < 0.001) |
+| Pet supplies | −1.16 | −11.0% | Significant (p < 0.001) |
+| Grocery & gourmet foods | −1.30 | −12.2% | Significant (p < 0.001) |
+| Home & kitchen | −1.32 | −12.4% | Significant (p < 0.001) |
+| Appliances | −1.32 | −12.4% | Significant (p < 0.001) |
+| Toys & baby products | −1.68 | −15.5% | Significant (p < 0.001) |
+| Beauty & health | −2.48 | −22.0% | Significant (p < 0.001) |
+
+In these categories, products where Amazon prices more aggressively than Flipkart actually show *lower* engagement. The strongest negative effects appear in beauty & health (−22% per 10pp), toys & baby products (−15.5%), and appliances (−12.4%). These are categories where the EDA (Section 3.7) showed the highest hit rates — TV/cameras and toys at 23.5%, beauty & health at 21%. Products in these categories that need aggressive discounting to compete with Flipkart are likely lower-quality or off-brand items that struggle to attract engagement regardless of price. The strong products in these categories sell on brand trust, product quality, and Prime delivery — not on being cheaper than Flipkart.
+
+The TV, Audio & Cameras finding deserves specific comment. The EDA (Section 3.10) showed a U-shaped discount elasticity curve for this category, suggesting consumers respond to extreme discounts. However, the Q3 model shows a negative total effect for competitive pricing. These findings are not contradictory: the U-shape reflects the relationship between absolute discount depth and engagement, while Q3 measures the *relative* pricing position versus Flipkart. In electronics, the highest-engagement products are typically well-known brands (Samsung, Sony, etc.) that Amazon sells at competitive but not deeply discounted prices. Products that require large discount gaps over Flipkart to attract attention tend to be lesser-known brands that do not accumulate large review volumes.
+
+**Strategic quadrant framework.**
+
+The 2×2 quadrant in Section 11.3.1 combines the interaction results (does competitive pricing lift engagement?) with the descriptive data (is Amazon already pricing aggressively vs Flipkart?) to produce a complete strategic map. Categories in the green quadrant (Winning on Price) — accessories, women's clothing, sports & fitness — are already well-positioned: Amazon prices competitively and the engagement returns justify it. Categories in the red quadrant (Wasted Spend) — stores, TV/cameras, beauty, grocery, home & kitchen — represent the clearest misallocation: Amazon is discounting more aggressively than Flipkart in these categories, but the engagement effect is negative. The blue quadrant (Untapped Opportunity) flags categories like men's clothing and kids' fashion where competitive pricing *would* help but Amazon's current discount advantage is modest. The orange quadrant (Non-Price Play) — appliances, toys, women's shoes — identifies categories where pricing is neither aggressive nor effective.
+
+**Practical recommendations.**
+
+Based on these results, Amazon India's pricing strategy should be explicitly differentiated by category:
+
+- **Maintain or increase competitive pricing in fashion and accessories.** Accessories, women's clothing, kids' fashion, men's clothing, men's shoes, and sports & fitness all show positive total effects. In these categories, Flipkart is the primary competitor and consumers are price-sensitive. A 10pp pricing advantage yields 2–9% higher engagement, justifying continued promotional investment.
+
+- **Stop competing on price in electronics, appliances, beauty, toys, home & kitchen, and grocery.** These categories show negative total effects — discounting more aggressively than Flipkart is associated with lower engagement. Amazon should redirect promotional budgets in these categories toward non-price levers: search ranking optimization, Prime-exclusive selection, faster delivery, product quality curation, and brand partnerships. These are categories where Amazon's competitive advantage lies in trust and convenience, not in price.
+
+- **Run A/B tests in borderline categories.** Women's clothing (p = 0.108) and kids' fashion (p = 0.320) have positive total effects but are not significantly different from accessories. Controlled experiments varying discount depth by ±5–10pp would establish whether the observed positive association is causal.
+
+**Model limitations.**
+
+1. *Explanatory power:* The adjusted R² is 0.1185, meaning 88% of the variation in log(no_of_ratings) remains unexplained. However, for a cross-sectional model using only pricing, quality, and category variables — without advertising spend, search ranking, seasonality, or seller reputation data — explaining 12% of variance in review accumulation is consistent with published benchmarks for engagement models. The model's value lies not in precise forecasting but in identifying which categories respond to competitive pricing and which do not.
+
+2. *Mixed-level design:* `discount_gap` uses a category-level Flipkart benchmark. All products in the same `main_category` share one competitive reference point. This means within-category variation in `discount_gap` reflects only differences in Amazon's own discount rates, not variation in Flipkart's pricing. Product-level competitive data would improve precision, but the category-level framing is consistent with how pricing strategy decisions are actually made.
+
+3. *No causal identification:* OLS estimates are associative. The negative total effect in electronics does not prove that discounting more causes lower engagement — it more likely reflects a selection effect (low-quality products require large discounts). Conversely, the positive effect in fashion does not prove that price cuts cause engagement gains. A/B testing would be needed for causal claims.
+
+4. *OLS on count data:* The log transformation substantially improves distributional properties but does not fully address the discrete, non-negative nature of review counts. A negative binomial regression could serve as a robustness check, though OLS on logged counts is standard practice and appropriate for the interpretive goals of this analysis.
+
+---
+
+# 12. Conclusions and Recommendations
+
+*[TO BE COMPLETED AFTER Q1/Q2/Q3 ANALYSES ARE FINALIZED]*
+
+
+**12.1 Summary of Key Findings**
+
+
+**12.2 Strategic Recommendations**
+
+- *Promotional budget allocation:* Based on cluster results, which sub-category groups should receive increased vs reduced promotional spending?
+- *Price competition with Flipkart:* Based on Q2 and Q3, in which categories does maintaining a discount advantage over Flipkart translate into measurable engagement gains? In which categories should resources shift to non-price levers?
+- *New product surfacing:* Based on Q2 odds ratios, what combination of rating level, price tier, and title characteristics should Amazon prioritize when selecting new products for promotional placement?
+
+**12.3 Limitations and Future Directions**
+
+- No time dimension: the dataset is a cross-sectional snapshot; seasonal effects and product lifecycle cannot be studied.
+- Causal identification: all results are associative. Higher ratings predict hits, but artificially boosting ratings would not necessarily replicate the effect.
+- Mixed-level discount_gap: the Flipkart benchmark is category-level; product-level competitive data would provide more precise estimates.
+- Suggested next steps: A/B testing of discount depths by cluster type; time-series analysis if longitudinal data becomes available.
+
+```{r conclusions-placeholder}
+# Placeholder — replace with any summary tables or charts supporting conclusions
+```
+

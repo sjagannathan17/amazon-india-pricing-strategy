@@ -145,7 +145,7 @@ The two raw CSVs (~226 MB combined) are excluded via `.gitignore`. See [`data/RE
 
 ## Limitations and what I'd do next
 
-The work is honest about its boundaries — important for a PM portfolio:
+The work is honest about its boundaries:
 
 - **Cross-sectional data.** No time dimension, so seasonality, lifecycle effects, and competitive dynamics over time can't be modeled. Findings are a snapshot.
 - **Engagement proxy, not sales.** Number of ratings is a reasonable proxy for engagement and traffic, but review propensity varies by category and price point. Two products with the same review count may have very different real sales.
